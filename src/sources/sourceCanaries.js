@@ -37,7 +37,9 @@ const EXACT_CANARIES = Object.freeze({
   inaturalist: { query: 'fox', inputType: 'keyword', expected: 'public_media' },
   derpibooru: { query: 'landscape', inputType: 'tag', expected: 'public_media' },
   kitsu: { query: 'naruto', inputType: 'keyword', expected: 'public_media' },
-  anilist: { query: 'Miyazaki', inputType: 'display_name', expected: 'identity_metadata' }
+  anilist: { query: 'Miyazaki', inputType: 'display_name', expected: 'identity_metadata' },
+  gbif: { query: 'fox', inputType: 'keyword', expected: 'public_media' },
+  spaceflightnews: { query: 'NASA', inputType: 'keyword', expected: 'public_media' }
 });
 
 function defaultCanary(source = {}) {

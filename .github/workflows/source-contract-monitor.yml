@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Audit the 97 source contracts and canaries
+      - name: Audit all public source contracts and canaries
         run: npm run audit:source-contracts
 
       - name: Run deterministic QA

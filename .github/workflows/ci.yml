@@ -39,6 +39,9 @@ jobs:
       - name: Run QA
         run: npm run qa
 
+      - name: Run headless browser E2E
+        run: npm run test:e2e:browser
+
       - name: Audit production dependencies
         run: npm audit --omit=dev
 

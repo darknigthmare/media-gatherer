@@ -18,10 +18,36 @@ function hammingDistance(left, right) {
   return distance;
 }
 
+function visualQualityRank(item = {}) {
+  const pixels = Math.min((Number(item.width) || 0) * (Number(item.height) || 0), 100000000);
+  const stateBonus = item.originalConfirmed === true || item.qualityState === 'original_confirmed'
+    ? 50000000
+    : (item.bestDeclared === true || item.qualityState === 'best_declared' ? 20000000 : 0);
+  const thumbPenalty = item.qualityState === 'thumbnail_only' ? -10000000 : 0;
+  return pixels + stateBonus + thumbPenalty;
+}
+
+function mergeVisualDuplicateMetadata(winner, loser) {
+  const sources = [
+    ...(Array.isArray(winner.alsoFoundOn) ? winner.alsoFoundOn : []),
+    winner.sourceId || winner.source,
+    ...(Array.isArray(loser.alsoFoundOn) ? loser.alsoFoundOn : []),
+    loser.sourceId || loser.source
+  ].map(s => String(s || '').trim()).filter(Boolean);
+  const uniqueSources = [...new Set(sources)];
+  const mergedCount = (Number(winner.duplicateCount) || 1) + (Number(loser.duplicateCount) || 1);
+  return {
+    ...winner,
+    alsoFoundOn: uniqueSources,
+    duplicateCount: mergedCount
+  };
+}
+
 function dedupePerceptual(items = [], maxDistance = 6) {
   const kept = [];
   for (const item of items) {
-    const hash = normalizeHash(item?.perceptualHash);
+    if (!item || typeof item !== 'object') continue;
+    const hash = normalizeHash(item.perceptualHash);
     const duplicateIndex = hash
       ? kept.findIndex(candidate => hammingDistance(hash, candidate.perceptualHash) <= maxDistance)
       : -1;
@@ -30,11 +56,36 @@ function dedupePerceptual(items = [], maxDistance = 6) {
       continue;
     }
     const current = kept[duplicateIndex];
-    const currentPixels = (Number(current.width) || 0) * (Number(current.height) || 0);
-    const candidatePixels = (Number(item.width) || 0) * (Number(item.height) || 0);
-    if (candidatePixels > currentPixels) kept[duplicateIndex] = item;
+    const pickCandidate = visualQualityRank(item) > visualQualityRank(current);
+    kept[duplicateIndex] = pickCandidate
+      ? mergeVisualDuplicateMetadata(item, current)
+      : mergeVisualDuplicateMetadata(current, item);
   }
   return kept;
 }
 
-module.exports = { normalizeHash, hammingDistance, dedupePerceptual };
+function findSimilarByHash(targetHash, items = [], maxDistance = 10) {
+  const normalizedTarget = normalizeHash(targetHash);
+  if (!normalizedTarget) return [];
+  return (items || [])
+    .map(item => {
+      const distance = hammingDistance(normalizedTarget, item?.perceptualHash);
+      if (!Number.isFinite(distance) || distance > maxDistance) return null;
+      return {
+        item,
+        distance,
+        similarity: Math.max(0, Math.round(((64 - distance) / 64) * 100))
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.distance - b.distance);
+}
+
+module.exports = {
+  normalizeHash,
+  hammingDistance,
+  visualQualityRank,
+  mergeVisualDuplicateMetadata,
+  dedupePerceptual,
+  findSimilarByHash
+};

@@ -84,10 +84,25 @@
       <div class="reverse-tool">
         <label class="sr-only" for="reverse-image-url">URL de l'image</label>
         <input type="url" id="reverse-image-url" placeholder="URL publique de l'image à rechercher...">
-        <button id="btn-reverse-google" class="btn btn-primary"><i data-lucide="search"></i><span>Google Lens</span></button>
-        <button id="btn-reverse-bing" class="btn btn-secondary"><i data-lucide="search"></i><span>Bing Visual</span></button>
-        <button id="btn-reverse-yandex" class="btn btn-secondary"><i data-lucide="search"></i><span>Yandex</span></button>
-        <button id="btn-reverse-tineye" class="btn btn-secondary"><i data-lucide="search"></i><span>TinEye</span></button>
+        <button id="btn-reverse-google" class="btn btn-primary" type="button"><i data-lucide="search"></i><span>Google Lens</span></button>
+        <button id="btn-reverse-bing" class="btn btn-secondary" type="button"><i data-lucide="search"></i><span>Bing Visual</span></button>
+        <button id="btn-reverse-yandex" class="btn btn-secondary" type="button"><i data-lucide="search"></i><span>Yandex</span></button>
+        <button id="btn-reverse-tineye" class="btn btn-secondary" type="button"><i data-lucide="search"></i><span>TinEye</span></button>
+      </div>
+      <div class="reverse-local-box">
+        <div class="reverse-drop-zone" id="reverse-drop-zone" tabindex="0" role="button" aria-label="Déposer ou sélectionner une image locale pour analyse">
+          <input type="file" id="reverse-file-input" accept="image/*" class="sr-only">
+          <label class="sr-only" for="reverse-file-input">Analyser une image locale</label>
+          <i data-lucide="upload"></i>
+          <span>Glissez une image locale ici ou cliquez pour calculer son empreinte pHash/dHash, lire ses métadonnées (EXIF/dimensions) et chercher des doublons locaux</span>
+        </div>
+        <div class="reverse-local-result hidden" id="reverse-local-result">
+          <img id="reverse-local-preview" class="reverse-local-preview" alt="Aperçu image locale analysée">
+          <div class="reverse-local-details">
+            <div id="reverse-local-meta" class="reverse-local-meta"></div>
+            <div id="reverse-local-matches" class="reverse-local-matches"></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -181,6 +196,7 @@
             <button id="btn-person-plan" class="btn btn-secondary" type="button" disabled><i data-lucide="list-checks"></i><span>Plan</span></button>
             <button id="btn-person-search" class="btn btn-primary" type="button" disabled><i data-lucide="radar"></i><span>Lancer</span></button>
             <button id="btn-person-report" class="btn btn-secondary" type="button" disabled><i data-lucide="file-text"></i><span>Rapport</span></button>
+            <button id="btn-person-report-html" class="btn btn-secondary" type="button" disabled title="Ouvrir le dossier HTML imprimable / PDF"><i data-lucide="printer"></i><span>Dossier HTML/PDF</span></button>
             <button id="btn-person-graph" class="btn btn-secondary" type="button" disabled><i data-lucide="network"></i><span>Graphe</span></button>
           </div>
           <div id="person-query-plan" class="person-query-plan"></div>
@@ -291,7 +307,11 @@
         <div class="sources-panel">
           <div class="sources-row" style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem;">
             <div class="sources-group" style="flex: 1; min-width: 250px;">
-              <span class="panel-label">Sources à interroger :</span>
+              <div class="sources-group-header">
+                <span class="panel-label">Sources à interroger :</span>
+                <label class="sr-only" for="source-catalog-search">Filtrer la liste des sources</label>
+                <input type="search" id="source-catalog-search" class="source-catalog-search" placeholder="Filtrer les 122 sources (ex. wayback, wiki, nsfw)...">
+              </div>
               <div class="sources-list" style="margin-top: 0.5rem;">
                 <label class="source-chip" for="src-duckduckgo">
                   <input type="checkbox" id="src-duckduckgo" value="duckduckgo" checked>
@@ -958,11 +978,33 @@
         <i data-lucide="bar-chart-2" class="dashboard-icon"></i>
         <h3>Répartition des sources de médias</h3>
         <span class="drawer-summary-value" id="source-breakdown-summary">0 source active</span>
+        <button id="btn-reset-source-filter" class="btn btn-secondary btn-compact hidden" type="button" title="Afficher toutes les sources">
+          <i data-lucide="rotate-ccw"></i>
+          <span>Tout afficher</span>
+        </button>
       </summary>
+      <div class="stats-hint">Clic : filtrer une source · Ctrl+Clic : comparer plusieurs sources</div>
       <div class="dashboard-body" id="stats-breakdown-bars">
         <!-- Rendu dynamique des barres statistiques -->
       </div>
     </details>
+
+    <!-- WAYBACK DOMAIN & YEAR EXPLORER -->
+    <section class="wayback-explorer hidden workspace-section" id="wayback-explorer" aria-label="Explorateur Wayback Machine">
+      <div class="dashboard-header">
+        <i data-lucide="archive" class="dashboard-icon"></i>
+        <h3>Explorateur Wayback (domaines & années)</h3>
+        <span class="drawer-summary-value" id="wayback-explorer-summary">0 domaine</span>
+      </div>
+      <div class="wayback-explorer-row">
+        <span class="wayback-row-label">Domaines :</span>
+        <div class="wayback-pills" id="wayback-domain-pills"></div>
+      </div>
+      <div class="wayback-explorer-row">
+        <span class="wayback-row-label">Années :</span>
+        <div class="wayback-pills" id="wayback-year-pills"></div>
+      </div>
+    </section>
 
     <section class="accounts-dashboard hidden workspace-section" id="accounts-dashboard">
       <div class="dashboard-header">

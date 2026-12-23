@@ -407,17 +407,65 @@ async function runCommonCrawl(query, deps) {
   };
 }
 
+function parseSearxngInstances(rawValue) {
+  return unique(
+    String(rawValue || '')
+      .split(/[\r\n,;]+/)
+      .map(value => value.trim())
+      .filter(Boolean)
+      .map(value => instanceUrl(value))
+      .filter(Boolean)
+  ).slice(0, 5);
+}
+
 async function runSearxng(query, deps) {
-  const configured = deps.connectionValue('searxng', 'instance', 'SEARXNG_INSTANCE');
-  if (!configured) return { images: [], videos: [], status: statusFor('searxng-api', [], [], { success: false, available: false, zeroReason: 'missing_configuration', note: 'Renseignez une instance SearXNG avec sortie JSON dans Connexions API' }) };
-  const base = instanceUrl(configured);
-  const endpoint = new URL('/search', `${base}/`);
-  endpoint.search = new URLSearchParams({ q: query, format: 'json', categories: 'images,videos', safesearch: deps.adultConfirmed ? '0' : '2', language: 'all' }).toString();
-  const payload = await deps.fetchText(endpoint.toString(), { headers: { accept: 'application/json' } });
-  if (typeof payload === 'string') throw new Error('Instance SearXNG sans sortie JSON activee');
-  const parsed = parseSearxngResults(payload, query);
-  const normalized = normalizeRaw(parsed, query, 'searxng', deps);
-  return { ...normalized, status: statusFor('searxng-api', normalized.images, normalized.videos, { note: `Instance ${new URL(base).hostname}`, pageSamples: parsed.pages }) };
+  const configured = deps.connectionValue('searxng', 'instance', 'SEARXNG_INSTANCE')
+    || deps.connectionValue('searxng', 'instances', 'SEARXNG_INSTANCES');
+  const instances = parseSearxngInstances(configured);
+  if (!instances.length) {
+    return {
+      images: [],
+      videos: [],
+      status: statusFor('searxng-api', [], [], {
+        success: false,
+        available: false,
+        zeroReason: 'missing_configuration',
+        note: 'Renseignez une ou plusieurs instances SearXNG (separees par virgule) dans Connexions API'
+      })
+    };
+  }
+  const errors = [];
+  for (let index = 0; index < instances.length; index += 1) {
+    const base = instances[index];
+    const host = new URL(base).hostname;
+    try {
+      const endpoint = new URL('/search', `${base}/`);
+      endpoint.search = new URLSearchParams({
+        q: query,
+        format: 'json',
+        categories: 'images,videos',
+        safesearch: deps.adultConfirmed ? '0' : '2',
+        language: 'all'
+      }).toString();
+      const payload = await deps.fetchText(endpoint.toString(), { headers: { accept: 'application/json' }, timeout: 9000 });
+      if (typeof payload === 'string') throw new Error('Instance SearXNG sans sortie JSON activee');
+      const parsed = parseSearxngResults(payload, query);
+      const normalized = normalizeRaw(parsed, query, 'searxng', deps);
+      return {
+        ...normalized,
+        status: statusFor('searxng-api', normalized.images, normalized.videos, {
+          note: index > 0
+            ? `Instance ${host} (failover #${index + 1}/${instances.length})`
+            : `Instance ${host}`,
+          fallbackUsed: index > 0,
+          pageSamples: parsed.pages
+        })
+      };
+    } catch (error) {
+      errors.push(`${host}: ${error.message}`);
+    }
+  }
+  throw new Error(`Echec SearXNG (${errors.join(' | ')})`);
 }
 
 async function runLemmy(query, deps) {

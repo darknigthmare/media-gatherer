@@ -67,7 +67,9 @@ const EXTENDED_SOURCE_DEFINITIONS = [
   { id: 'inaturalist', label: 'iNaturalist Community', category: 'normal', supports: ['image', 'page'], adapter: 'inaturalist-api', subtype: 'community', purpose: 'media' },
   { id: 'derpibooru', label: 'Derpibooru Community', category: 'normal', supports: ['image', 'video', 'page'], adapter: 'derpibooru-api', subtype: 'illustration', purpose: 'media' },
   { id: 'kitsu', label: 'Kitsu Anime & Media', category: 'normal', supports: ['image', 'video', 'page'], adapter: 'kitsu-api', subtype: 'community', purpose: 'media' },
-  { id: 'anilist', label: 'AniList Public', category: 'identity', supports: ['image', 'page'], adapter: 'anilist-graphql', subtype: 'metadata', purpose: 'identity' }
+  { id: 'anilist', label: 'AniList Public', category: 'identity', supports: ['image', 'page'], adapter: 'anilist-graphql', subtype: 'metadata', purpose: 'identity' },
+  { id: 'gbif', label: 'GBIF Biodiversity Media', category: 'normal', supports: ['image', 'page'], adapter: 'gbif-api', subtype: 'archive', purpose: 'media' },
+  { id: 'spaceflightnews', label: 'Spaceflight News Media', category: 'normal', supports: ['image', 'page'], adapter: 'spaceflightnews-api', subtype: 'news', purpose: 'media' }
 ];
 
 const EXTENDED_SOURCE_ADAPTERS = {

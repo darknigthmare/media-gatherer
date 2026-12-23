@@ -93,6 +93,10 @@ const {
   parseDerpibooruImages,
   parseKitsuResults,
   parseAnilistResults,
+  parseGbifResults,
+  parseSpaceflightNewsResults,
+  renderPersonReportHtml,
+  findSimilarByHash,
   isLikelyFileHosterUrl,
   coomerProfileMatches,
   decodeWarcHtml,
@@ -1040,9 +1044,9 @@ test('garde les contrats DOM et le registre de sources synchronises', async () =
     'pixelfed', 'pexels', 'giphy',
     'wikipedia', 'tvmaze', 'openlibrary', 'nasalibrary', 'loc', 'metmuseum', 'safebooru', 'yandere', 'konachan',
     'yandex', 'bingvideos', 'civitai', 'redtube', 'e621', 'porntrex',
-    'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist'
+    'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist', 'gbif', 'spaceflightnews'
   ];
-  assert.equal(sourceIds.length, 120);
+  assert.equal(sourceIds.length, 122);
   assert.ok(['openverse', 'snapchat', 'threads', ...addedSources].every(sourceId => sourceIds.includes(sourceId)));
   assert.match(client, /fetch\(`\$\{API_BASE\}\/api\/sources`\)/);
   assert.match(client, /createSourceChip\(source\)/);
@@ -1381,4 +1385,43 @@ test('normalise les 8 nouvelles sources publiques (musees, musique, communautes,
   }, 'Miyazaki');
   assert.equal(ani.media.length, 1);
   assert.equal(ani.aliases.length, 2);
+
+  const gbif = parseGbifResults({
+    results: [{ key: 555, species: 'Vulpes vulpes', country: 'FR', media: [{ identifier: 'https://gbif.test/fox.jpg', rightsHolder: 'Bio' }] }]
+  }, 'Vulpes');
+  assert.equal(gbif.media.length, 1);
+
+  const sn = parseSpaceflightNewsResults({
+    results: [{ title: 'NASA Artemis Update', url: 'https://nasa.test/artemis', image_url: 'https://nasa.test/artemis.png', news_site: 'NASA', summary: 'Launch window.' }]
+  }, 'NASA');
+  assert.equal(sn.media.length, 1);
+});
+
+test('dedupe perceptuelle conserve la meilleure qualite, fusionne alsoFoundOn, genere le dossier HTML et expose /api/sources/health', async () => {
+  const { dedupePerceptual } = require('../src/services/perceptual.service');
+  const merged = dedupePerceptual([
+    { url: 'https://a.test/thumb.jpg', sourceId: 'bing', width: 320, height: 240, qualityState: 'thumbnail_only', perceptualHash: 'ffffffffffffffff' },
+    { url: 'https://b.test/orig.jpg', sourceId: 'wikimedia', width: 2000, height: 1500, originalConfirmed: true, qualityState: 'original_confirmed', perceptualHash: 'fffffffffffffffe' }
+  ], 6);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].sourceId, 'wikimedia');
+  assert.ok(merged[0].alsoFoundOn.includes('bing') && merged[0].alsoFoundOn.includes('wikimedia'));
+  assert.equal(findSimilarByHash('ffffffffffffffff', merged, 6).length, 1);
+
+  const html = renderPersonReportHtml({
+    report: {
+      subject: { displayName: 'Douglas <script>Adams</script>', type: 'public_figure', aliases: [{ value: 'DNA' }], accounts: [] },
+      stats: { media: { total: 2, validated: 1 }, accounts: { confirmed: 1 }, aliases: { confirmed: 1 }, searches: { runs: 1 }, sources: [] },
+      proofs: []
+    },
+    graph: { nodes: [{ id: 'p1', type: 'person', label: 'Douglas Adams' }], edges: [] },
+    timeline: []
+  });
+  assert.match(html, /<!doctype html>/i);
+  assert.doesNotMatch(html, /<script>Adams<\/script>/);
+  assert.match(html, /window\.print\(\)/);
+
+  const healthRes = await fetch(`${baseUrl}/api/sources/health`).then(r => r.json());
+  assert.equal(healthRes.ok, true);
+  assert.equal(healthRes.count, 122);
 });

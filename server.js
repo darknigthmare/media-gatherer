@@ -77,7 +77,9 @@ const {
   parseInaturalistObservations,
   parseDerpibooruImages,
   parseKitsuResults,
-  parseAnilistResults
+  parseAnilistResults,
+  parseGbifResults,
+  parseSpaceflightNewsResults
 } = require('./src/sources/publicCatalogAdapters');
 const {
   coomerProfileMatches,
@@ -88,8 +90,9 @@ const {
   runTelegramPublicAdapter
 } = require('./src/sources/telegramPublicAdapter');
 const { normalizeIdentityValue, mergeIdentityEvidence, applyIdentityEvidenceToPerson, adultSearchGuard } = require('./src/services/identity.service');
-const { hammingDistance, dedupePerceptual } = require('./src/services/perceptual.service');
+const { hammingDistance, dedupePerceptual, mergeVisualDuplicateMetadata, findSimilarByHash } = require('./src/services/perceptual.service');
 const { buildPersonGraph, buildPersonPublicReport } = require('./src/services/personGraph.service');
+const { renderPersonReportHtml } = require('./src/services/personReportHtml.service');
 const {
   normalizeDepth: normalizePlannedPersonDepth,
   buildPersonSearchPlan,
@@ -633,7 +636,9 @@ function sourceDomain(sourceId) {
     inaturalist: 'inaturalist.org',
     derpibooru: 'derpibooru.org',
     kitsu: 'kitsu.app',
-    anilist: 'anilist.co'
+    anilist: 'anilist.co',
+    gbif: 'gbif.org',
+    spaceflightnews: 'spaceflightnewsapi.net'
   };
   return domains[sourceId] || `${sourceId}.com`;
 }
@@ -770,9 +775,55 @@ function dedupeBestMedia(items = []) {
   for (const item of items) {
     const key = `${inferMediaType(item)}:${canonicalMediaKey(item)}`;
     const current = best.get(key);
-    if (!current || mediaQualityScore(item) > mediaQualityScore(current)) best.set(key, item);
+    if (!current) {
+      best.set(key, item);
+    } else if (mediaQualityScore(item) > mediaQualityScore(current)) {
+      best.set(key, mergeVisualDuplicateMetadata(item, current));
+    } else {
+      best.set(key, mergeVisualDuplicateMetadata(current, item));
+    }
   }
   return dedupePerceptual([...best.values()], 6);
+}
+
+const PUBLIC_GET_CACHE = new Map();
+const PUBLIC_GET_CACHE_TTL_MS = 45 * 1000;
+const PUBLIC_GET_CACHE_MAX = 200;
+const SOURCE_RUNTIME_METRICS = new Map();
+
+function readPublicGetCache(cacheKey) {
+  const entry = PUBLIC_GET_CACHE.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    PUBLIC_GET_CACHE.delete(cacheKey);
+    return null;
+  }
+  return entry.value;
+}
+
+function writePublicGetCache(cacheKey, value) {
+  if (PUBLIC_GET_CACHE.size >= PUBLIC_GET_CACHE_MAX) {
+    const oldestKey = PUBLIC_GET_CACHE.keys().next().value;
+    if (oldestKey) PUBLIC_GET_CACHE.delete(oldestKey);
+  }
+  PUBLIC_GET_CACHE.set(cacheKey, { value, expiresAt: Date.now() + PUBLIC_GET_CACHE_TTL_MS });
+}
+
+function recordSourceRuntimeMetric(sourceId, elapsedMs, statusObj = {}) {
+  const prev = SOURCE_RUNTIME_METRICS.get(sourceId) || { calls: 0, successes: 0, errors: 0, totalMs: 0 };
+  const calls = prev.calls + 1;
+  const ok = statusObj.success !== false && !statusObj.error;
+  const next = {
+    calls,
+    successes: prev.successes + (ok ? 1 : 0),
+    errors: prev.errors + (ok ? 0 : 1),
+    totalMs: prev.totalMs + Math.max(0, Number(elapsedMs) || 0),
+    avgMs: Math.round((prev.totalMs + Math.max(0, Number(elapsedMs) || 0)) / calls),
+    lastState: ok ? ((statusObj.imagesCount || 0) + (statusObj.videosCount || 0) > 0 ? 'healthy' : 'empty') : (statusObj.zeroReason === 'access_blocked' || statusObj.zeroReason === 'rate_limited' ? 'degraded' : 'error'),
+    lastError: statusObj.error || statusObj.zeroReason || '',
+    lastCheckedAt: new Date().toISOString()
+  };
+  SOURCE_RUNTIME_METRICS.set(sourceId, next);
 }
 
 const PUBLIC_REQUEST_HEADERS = {
@@ -784,21 +835,34 @@ const PUBLIC_REQUEST_HEADERS = {
 async function requestPublicUrl(rawUrl, options = {}) {
   let currentUrl = await validatePublicMediaUrl(rawUrl);
   const redirectLimit = Number.isFinite(options.redirectLimit) ? options.redirectLimit : 4;
+  const maxRetries = options.noRetry ? 0 : 1;
   for (let redirectCount = 0; redirectCount <= redirectLimit; redirectCount += 1) {
-    const response = await axios.get(currentUrl, {
-      timeout: options.timeout || 14000,
-      responseType: options.responseType || 'text',
-      maxRedirects: 0,
-      maxContentLength: options.maxContentLength || MAX_HTML_BYTES,
-      maxBodyLength: options.maxBodyLength || options.maxContentLength || MAX_HTML_BYTES,
-      headers: {
-        ...PUBLIC_REQUEST_HEADERS,
-        referer: new URL(currentUrl).origin,
-        ...(options.headers || {})
-      },
-      lookup: safeDnsLookup,
-      validateStatus: status => status >= 200 && status < 500
-    });
+    let response;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      response = await axios.get(currentUrl, {
+        timeout: options.timeout || 14000,
+        responseType: options.responseType || 'text',
+        maxRedirects: 0,
+        maxContentLength: options.maxContentLength || MAX_HTML_BYTES,
+        maxBodyLength: options.maxBodyLength || options.maxContentLength || MAX_HTML_BYTES,
+        headers: {
+          ...PUBLIC_REQUEST_HEADERS,
+          referer: new URL(currentUrl).origin,
+          ...(options.headers || {})
+        },
+        lookup: safeDnsLookup,
+        validateStatus: status => status >= 200 && status < 504
+      });
+      if ((response.status === 429 || response.status === 503) && attempt < maxRetries) {
+        const retryAfterSec = Number.parseFloat(String(response.headers?.['retry-after'] || ''));
+        const delayMs = Number.isFinite(retryAfterSec)
+          ? Math.min(Math.max(250, Math.round(retryAfterSec * 1000)), 1200)
+          : 450 + Math.floor(Math.random() * 350);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+        continue;
+      }
+      break;
+    }
     if (response.status < 300 || response.status >= 400) {
       response.finalUrl = currentUrl;
       return response;
@@ -812,6 +876,12 @@ async function requestPublicUrl(rawUrl, options = {}) {
 }
 
 async function fetchText(url, options = {}) {
+  const canCache = !options.noCache && (!options.responseType || options.responseType === 'text');
+  const cacheKey = canCache ? `${url}|${options.headers?.accept || ''}` : '';
+  if (cacheKey) {
+    const cached = readPublicGetCache(cacheKey);
+    if (cached !== null) return cached;
+  }
   const response = await requestPublicUrl(url, {
     timeout: options.timeout || 12000,
     responseType: options.responseType || 'text',
@@ -824,10 +894,12 @@ async function fetchText(url, options = {}) {
     throw error;
   }
   const contentType = String(response.headers?.['content-type'] || '');
+  let result = response.data;
   if (typeof response.data === 'string' && /application\/(?:json|[^;]+\+json)/i.test(contentType)) {
-    try { return JSON.parse(response.data); } catch { return response.data; }
+    try { result = JSON.parse(response.data); } catch { result = response.data; }
   }
-  return response.data;
+  if (cacheKey && result !== undefined && result !== null) writePublicGetCache(cacheKey, result);
+  return result;
 }
 
 async function postJson(rawUrl, payload, options = {}) {
@@ -1561,7 +1633,9 @@ function sourceSearchUrls(sourceId, query, options = {}) {
     inaturalist: `https://www.inaturalist.org/observations?q=${encoded}`,
     derpibooru: `https://derpibooru.org/search?q=${encoded}`,
     kitsu: `https://kitsu.app/explore/anime?text=${encoded}`,
-    anilist: `https://anilist.co/search/staff?search=${encoded}`
+    anilist: `https://anilist.co/search/staff?search=${encoded}`,
+    gbif: `https://www.gbif.org/occurrence/search?q=${encoded}`,
+    spaceflightnews: `https://spaceflightnewsapi.net/`
   };
   const configuredDirect = direct[sourceId] || `https://${sourceDomain(sourceId)}/search/${encoded}`;
   const urls = Array.isArray(configuredDirect) ? [...configuredDirect] : [configuredDirect];
@@ -2825,6 +2899,7 @@ async function scrapeImageSearchWithFallback(query, sources, options = {}) {
       status[sourceId] = { success: false, skipped: true, error: 'bloque par SafeSearch', imagesCount: 0, videosCount: 0 };
       return;
     }
+    const startedAt = Date.now();
     try {
       const result = SOURCE_CRAWL_ADAPTERS[sourceId]
         ? await scrapeNsfwSource(sourceId, query, options)
@@ -2832,8 +2907,11 @@ async function scrapeImageSearchWithFallback(query, sources, options = {}) {
       images.push(...result.images);
       videos.push(...result.videos);
       status[sourceId] = result.status;
+      recordSourceRuntimeMetric(sourceId, Date.now() - startedAt, result.status);
     } catch (error) {
-      status[sourceId] = { success: false, error: error.message, imagesCount: 0, videosCount: 0, zeroReason: error.status === 429 ? 'rate_limited' : 'request_failed' };
+      const errStatus = { success: false, error: error.message, imagesCount: 0, videosCount: 0, zeroReason: error.status === 429 ? 'rate_limited' : 'request_failed' };
+      status[sourceId] = errStatus;
+      recordSourceRuntimeMetric(sourceId, Date.now() - startedAt, errStatus);
     }
   });
 
@@ -4252,8 +4330,25 @@ app.get('/api/sources/diagnostics', (req, res) => {
     canary: sourceCanary(source),
     state: diagnostics[source.id]?.state || 'untested',
     lastTest: diagnostics[source.id]?.lastTest || null,
-    diagnostics: diagnostics[source.id] || null
+    diagnostics: diagnostics[source.id] || null,
+    runtime: SOURCE_RUNTIME_METRICS.get(source.id) || null
   })) });
+});
+app.get('/api/sources/health', (req, res) => {
+  const diagnostics = readStore().sourceDiagnostics || {};
+  const health = {};
+  Object.values(SOURCE_META).forEach(source => {
+    const runtime = SOURCE_RUNTIME_METRICS.get(source.id);
+    const stored = diagnostics[source.id];
+    health[source.id] = {
+      state: runtime?.lastState || stored?.state || 'untested',
+      avgMs: runtime?.avgMs ?? null,
+      calls: runtime?.calls || 0,
+      lastCheckedAt: runtime?.lastCheckedAt || stored?.lastTest || null,
+      lastError: runtime?.lastError || stored?.error || ''
+    };
+  });
+  res.json({ ok: true, count: Object.keys(health).length, cacheEntries: PUBLIC_GET_CACHE.size, health });
 });
 
 function sourceAdapterContract(source) {
@@ -4266,7 +4361,7 @@ function sourceAdapterContract(source) {
     'gdelt', 'podcastindex', 'pixelfed', 'pexels', 'giphy', 'gelbooru', 'danbooru',
     'wikipedia', 'tvmaze', 'openlibrary', 'nasalibrary', 'loc', 'metmuseum', 'safebooru', 'yandere', 'konachan',
     'yandex', 'bingvideos', 'civitai', 'redtube', 'e621',
-    'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist'
+    'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist', 'gbif', 'spaceflightnews'
   ]);
   const provider = CONNECTION_PROVIDERS[source.id];
   const optionalAuth = /optional/i.test(source.auth || '');
@@ -5050,13 +5145,26 @@ app.get('/api/persons/:id/report', (req, res) => {
   const store = readStore();
   const person = store.persons.find(item => item.id === req.params.id);
   if (!person) return res.status(404).json({ error: 'Profil introuvable' });
-  res.json(buildPersonPublicReport({
+  const payloadInput = {
     person,
     aliasCandidates: store.aliasCandidates,
     mediaLinks: store.personMediaLinks,
     searchRuns: store.personSearchRuns,
     validationRules: store.personValidationRules
-  }));
+  };
+  const report = buildPersonPublicReport(payloadInput);
+  if (String(req.query.format || '').toLowerCase() === 'html') {
+    const graph = buildPersonGraph(payloadInput);
+    const timeline = buildPersonTimeline(store, req.params.id) || [];
+    const html = renderPersonReportHtml({ report, graph, timeline });
+    const slug = String(person.displayName || person.name || person.id).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'dossier';
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (String(req.query.download || '') === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="mediagatherer-dossier-${slug}.html"`);
+    }
+    return res.send(html);
+  }
+  res.json(report);
 });
 app.get('/api/persons/:id/media/:linkId/details', (req, res) => {
   const link = readStore().personMediaLinks.find(item => item.id === req.params.linkId && item.personId === req.params.id);
@@ -5308,6 +5416,10 @@ app.locals.testables = {
   parseDerpibooruImages,
   parseKitsuResults,
   parseAnilistResults,
+  parseGbifResults,
+  parseSpaceflightNewsResults,
+  renderPersonReportHtml,
+  findSimilarByHash,
   isLikelyFileHosterUrl,
   coomerProfileMatches,
   decodeWarcHtml,

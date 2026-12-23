@@ -206,7 +206,21 @@ test('la repartition des sources conserve tous les compteurs, garde le tiroir ac
   assert.match(stats, /containsActiveFilter/);
   assert.match(stats, /source-group-\$\{groupKey\}/);
   assert.match(stats, /statsBreakdownBars\.classList\.add\('has-active-filter'\)/);
+  assert.match(stats, /ctrlKey \|\| event\.metaKey/);
   assert.match(css, /\.stat-bar-container\.source-group-nsfw\s*\{[^}]*244,\s*63,\s*94/s);
   assert.match(css, /\.dashboard-body\.has-active-filter\s+\.stat-bar-container\s*\{[^}]*grayscale\(/s);
   assert.match(css, /\.dashboard-body\.has-active-filter\s+\.stat-bar-container\.active\s*\{[^}]*grayscale\(0%\)/s);
+});
+
+test('explorateur Wayback, recherche inversee locale, dossier HTML/PDF et ZIP parallele sont branches', () => {
+  assert.match(html, /id="wayback-explorer"/);
+  assert.match(html, /id="reverse-drop-zone"/);
+  assert.match(html, /id="btn-person-report-html"/);
+  assert.match(html, /id="source-catalog-search"/);
+  assert.match(app, /function renderWaybackExplorer\(/);
+  assert.match(app, /function readBasicJpegExif\(/);
+  assert.match(app, /function analyzeLocalReverseFile\(/);
+  assert.match(app, /report\?format=html/);
+  assert.match(app, /zip\.file\('manifest\.json'/);
+  assert.match(app, /const concurrency = Math\.min\(4, total\)/);
 });

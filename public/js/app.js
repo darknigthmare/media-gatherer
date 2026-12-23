@@ -239,6 +239,22 @@ const autoRefreshInterval = document.getElementById('auto-refresh-interval');
 const btnAutoRefresh = document.getElementById('btn-auto-refresh');
 const statsDashboard = document.getElementById('stats-dashboard');
 const statsBreakdownBars = document.getElementById('stats-breakdown-bars');
+const btnResetSourceFilter = document.getElementById('btn-reset-source-filter');
+const sourceCatalogSearch = document.getElementById('source-catalog-search');
+const waybackExplorer = document.getElementById('wayback-explorer');
+const waybackExplorerSummary = document.getElementById('wayback-explorer-summary');
+const waybackDomainPills = document.getElementById('wayback-domain-pills');
+const waybackYearPills = document.getElementById('wayback-year-pills');
+const reverseDropZone = document.getElementById('reverse-drop-zone');
+const reverseFileInput = document.getElementById('reverse-file-input');
+const reverseLocalResult = document.getElementById('reverse-local-result');
+const reverseLocalPreview = document.getElementById('reverse-local-preview');
+const reverseLocalMeta = document.getElementById('reverse-local-meta');
+const reverseLocalMatches = document.getElementById('reverse-local-matches');
+let selectedSourceFilters = new Set();
+let discoveredWaybackDomains = [];
+let selectedWaybackDomain = 'all';
+let selectedWaybackYear = 'all';
 const accountsDashboard = document.getElementById('accounts-dashboard');
 const accountsList = document.getElementById('accounts-list');
 const insightsDashboard = document.getElementById('insights-dashboard');
@@ -313,6 +329,7 @@ const btnPersonPlan = document.getElementById('btn-person-plan');
 const btnPersonResolve = document.getElementById('btn-person-resolve');
 const btnPersonSearch = document.getElementById('btn-person-search');
 const btnPersonReport = document.getElementById('btn-person-report');
+const btnPersonReportHtml = document.getElementById('btn-person-report-html');
 const btnPersonGraph = document.getElementById('btn-person-graph');
 const personQueryPlan = document.getElementById('person-query-plan');
 const personMediaList = document.getElementById('person-media-list');
@@ -347,6 +364,7 @@ function updatePersonActions() {
   if (btnPersonResolve) btnPersonResolve.disabled = disabled;
   if (btnPersonSearch) btnPersonSearch.disabled = disabled;
   if (btnPersonReport) btnPersonReport.disabled = disabled;
+  if (btnPersonReportHtml) btnPersonReportHtml.disabled = disabled;
   if (btnPersonGraph) btnPersonGraph.disabled = disabled;
   if (btnPersonGalleryExport) btnPersonGalleryExport.disabled = disabled;
   const selected = personProfiles.find(person => person.id === selectedPersonId);
@@ -798,6 +816,167 @@ if (btnReverseGoogle) btnReverseGoogle.addEventListener('click', () => openRever
 if (btnReverseBing) btnReverseBing.addEventListener('click', () => openReverseSearch('bing'));
 if (btnReverseYandex) btnReverseYandex.addEventListener('click', () => openReverseSearch('yandex'));
 if (btnReverseTinEye) btnReverseTinEye.addEventListener('click', () => openReverseSearch('tineye'));
+
+function readBasicJpegExif(arrayBuffer) {
+  const meta = {};
+  try {
+    const view = new DataView(arrayBuffer);
+    if (view.byteLength < 12 || view.getUint16(0, false) !== 0xFFD8) return meta;
+    let offset = 2;
+    while (offset + 4 < view.byteLength) {
+      const marker = view.getUint16(offset, false);
+      offset += 2;
+      if (marker === 0xFFE1) {
+        const size = view.getUint16(offset, false);
+        if (offset + 8 > view.byteLength) break;
+        const header = String.fromCharCode(
+          view.getUint8(offset + 2), view.getUint8(offset + 3),
+          view.getUint8(offset + 4), view.getUint8(offset + 5)
+        );
+        if (header !== 'Exif') break;
+        const tiffStart = offset + 8;
+        const little = view.getUint16(tiffStart, false) === 0x4949;
+        const ifdOffset = view.getUint32(tiffStart + 4, little);
+        const dirStart = tiffStart + ifdOffset;
+        if (dirStart + 2 > view.byteLength) break;
+        const entries = view.getUint16(dirStart, little);
+        const readAscii = (valOffset, count) => {
+          const start = tiffStart + valOffset;
+          if (start < 0 || start + count > view.byteLength) return '';
+          let str = '';
+          for (let i = 0; i < count; i += 1) {
+            const ch = view.getUint8(start + i);
+            if (ch === 0) break;
+            str += String.fromCharCode(ch);
+          }
+          return str.trim();
+        };
+        for (let i = 0; i < entries; i += 1) {
+          const entry = dirStart + 2 + i * 12;
+          if (entry + 12 > view.byteLength) break;
+          const tag = view.getUint16(entry, little);
+          const count = view.getUint32(entry + 4, little);
+          const valOffset = view.getUint32(entry + 8, little);
+          if (tag === 0x010F && count > 1 && count < 80) meta.make = readAscii(valOffset, count);
+          if (tag === 0x0110 && count > 1 && count < 80) meta.model = readAscii(valOffset, count);
+          if (tag === 0x0132 && count > 1 && count < 40) meta.dateTime = readAscii(valOffset, count);
+          if (tag === 0x0112) meta.orientation = view.getUint16(entry + 8, little);
+        }
+        break;
+      } else if ((marker & 0xFF00) !== 0xFF00) {
+        break;
+      } else {
+        const len = view.getUint16(offset, false);
+        if (len < 2) break;
+        offset += len;
+      }
+    }
+  } catch {
+    return meta;
+  }
+  return meta;
+}
+
+async function computeBlobDHash(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const width = bitmap.width;
+  const height = bitmap.height;
+  const canvas = document.createElement('canvas');
+  canvas.width = 9;
+  canvas.height = 8;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  context.drawImage(bitmap, 0, 0, 9, 8);
+  bitmap.close();
+  const pixels = context.getImageData(0, 0, 9, 8).data;
+  let hash = 0n;
+  for (let row = 0; row < 8; row += 1) {
+    for (let column = 0; column < 8; column += 1) {
+      const offset = (row * 9 + column) * 4;
+      const nextOffset = offset + 4;
+      const lum = pixels[offset] * 0.299 + pixels[offset + 1] * 0.587 + pixels[offset + 2] * 0.114;
+      const nextLum = pixels[nextOffset] * 0.299 + pixels[nextOffset + 1] * 0.587 + pixels[nextOffset + 2] * 0.114;
+      hash = (hash << 1n) | (lum > nextLum ? 1n : 0n);
+    }
+  }
+  return { hash: hash.toString(16).padStart(16, '0'), width, height };
+}
+
+async function analyzeLocalReverseFile(file) {
+  if (!file || !String(file.type || '').startsWith('image/')) return;
+  try {
+    const [buffer, dhashInfo] = await Promise.all([file.arrayBuffer(), computeBlobDHash(file)]);
+    const exif = readBasicJpegExif(buffer);
+    if (reverseLocalPreview) {
+      const objUrl = URL.createObjectURL(file);
+      reverseLocalPreview.onload = () => URL.revokeObjectURL(objUrl);
+      reverseLocalPreview.src = objUrl;
+    }
+    const metaPills = [
+      `Fichier : ${file.name}`,
+      `Dimensions : ${dhashInfo.width}×${dhashInfo.height}`,
+      `Taille : ${(file.size / 1024).toFixed(1)} Ko`,
+      `dHash : ${dhashInfo.hash}`
+    ];
+    if (exif.make || exif.model) metaPills.push(`Appareil : ${[exif.make, exif.model].filter(Boolean).join(' ')}`);
+    if (exif.dateTime) metaPills.push(`Date EXIF : ${exif.dateTime}`);
+    if (reverseLocalMeta) {
+      reverseLocalMeta.innerHTML = metaPills.map(text => `<span class="reverse-meta-pill">${escapeHtml(text)}</span>`).join('');
+    }
+    const pool = dedupeMedia([...allImages, ...favorites.filter(item => !isVideoMediaItem(item))]);
+    const matches = pool
+      .map(item => {
+        const dist = perceptualHammingDistance(dhashInfo.hash, item.perceptualHash);
+        if (!Number.isFinite(dist) || dist > 12) return null;
+        return { item, dist, similarity: Math.max(0, Math.round(((64 - dist) / 64) * 100)) };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 8);
+    if (reverseLocalMatches) {
+      if (matches.length) {
+        reverseLocalMatches.innerHTML = matches.map(({ item, similarity }) => {
+          const href = safeHttpUrl(item.url || item.link);
+          const thumb = safeHttpUrl(item.thumbnail || item.url);
+          return `<a class="reverse-match-card" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">
+            ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+            <span><strong>${similarity}% similaire</strong><br>${escapeHtml((item.title || item.source || 'Média').slice(0, 42))}</span>
+          </a>`;
+        }).join('');
+      } else {
+        reverseLocalMatches.innerHTML = '<span class="muted">Aucun doublon visuel proche détecté dans la session/favoris actuels (distance Hamming ≤ 12).</span>';
+      }
+    }
+    reverseLocalResult?.classList.remove('hidden');
+    addConsoleLog(`[REVERSE] Image locale analysée (${dhashInfo.width}×${dhashInfo.height}, dHash ${dhashInfo.hash}, ${matches.length} correspondance(s) locale(s)).`, 'success');
+  } catch (error) {
+    addConsoleLog(`[REVERSE] Impossible d'analyser l'image locale : ${error.message}`, 'error');
+  }
+}
+
+if (reverseDropZone && reverseFileInput) {
+  reverseDropZone.addEventListener('click', () => reverseFileInput.click());
+  reverseDropZone.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      reverseFileInput.click();
+    }
+  });
+  reverseDropZone.addEventListener('dragover', event => {
+    event.preventDefault();
+    reverseDropZone.classList.add('drag-over');
+  });
+  reverseDropZone.addEventListener('dragleave', () => reverseDropZone.classList.remove('drag-over'));
+  reverseDropZone.addEventListener('drop', event => {
+    event.preventDefault();
+    reverseDropZone.classList.remove('drag-over');
+    const file = event.dataTransfer?.files?.[0];
+    if (file) void analyzeLocalReverseFile(file);
+  });
+  reverseFileInput.addEventListener('change', () => {
+    const file = reverseFileInput.files?.[0];
+    if (file) void analyzeLocalReverseFile(file);
+  });
+}
 
 // ----------------------------------------------------
 // PERSON FINDER
@@ -1592,6 +1771,10 @@ if (btnPersonPlan) btnPersonPlan.addEventListener('click', previewPersonPlan);
 if (btnPersonResolve) btnPersonResolve.addEventListener('click', resolvePersonIdentity);
 if (btnPersonSearch) btnPersonSearch.addEventListener('click', runPersonSearch);
 if (btnPersonReport) btnPersonReport.addEventListener('click', () => showPersonAnalysis('report'));
+if (btnPersonReportHtml) btnPersonReportHtml.addEventListener('click', () => {
+  if (!selectedPersonId) return;
+  window.open(`${API_BASE}/api/persons/${encodeURIComponent(selectedPersonId)}/report?format=html`, '_blank', 'noopener,noreferrer');
+});
 if (btnPersonGraph) btnPersonGraph.addEventListener('click', () => showPersonAnalysis('graph'));
 if (btnPersonGalleryExport) btnPersonGalleryExport.addEventListener('click', () => {
   if (selectedPersonId) window.location.assign(`${API_BASE}/api/exports/person-gallery?personId=${encodeURIComponent(selectedPersonId)}&format=json`);
@@ -1835,16 +2018,45 @@ function renderEmptyState(gridEl, type = 'media') {
   lucide.createIcons();
 }
 
+function clientVisualQualityRank(media = {}) {
+  const pixels = Math.min((Number(media.width) || 0) * (Number(media.height) || 0), 100000000);
+  const stateBonus = media.originalConfirmed === true || media.qualityState === 'original_confirmed'
+    ? 50000000
+    : (media.bestDeclared === true || media.qualityState === 'best_declared' ? 20000000 : 0);
+  const thumbPenalty = media.qualityState === 'thumbnail_only' ? -10000000 : 0;
+  return pixels + stateBonus + thumbPenalty;
+}
+
+function mergeClientDuplicateMeta(winner, loser) {
+  const sources = [
+    ...(Array.isArray(winner.alsoFoundOn) ? winner.alsoFoundOn : []),
+    winner.sourceId || winner.source,
+    ...(Array.isArray(loser.alsoFoundOn) ? loser.alsoFoundOn : []),
+    loser.sourceId || loser.source
+  ].map(s => String(s || '').trim()).filter(Boolean);
+  return {
+    ...winner,
+    alsoFoundOn: [...new Set(sources)],
+    duplicateCount: (Number(winner.duplicateCount) || 1) + (Number(loser.duplicateCount) || 1)
+  };
+}
+
 function dedupeMedia(items) {
-  const seen = new Set();
-  const exact = (items || []).filter(item => {
+  const exactMap = new Map();
+  (items || []).forEach(item => {
     const key = item && (item.visualSignature || item.url || item.thumbnail || item.link);
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
+    if (!key) return;
+    const prev = exactMap.get(key);
+    if (!prev) {
+      exactMap.set(key, item);
+    } else if (clientVisualQualityRank(item) > clientVisualQualityRank(prev)) {
+      exactMap.set(key, mergeClientDuplicateMeta(item, prev));
+    } else {
+      exactMap.set(key, mergeClientDuplicateMeta(prev, item));
+    }
   });
   const kept = [];
-  exact.forEach(item => {
+  exactMap.forEach(item => {
     const duplicateIndex = item.perceptualHash
       ? kept.findIndex(candidate => candidate.perceptualHash && perceptualHammingDistance(item.perceptualHash, candidate.perceptualHash) <= 6)
       : -1;
@@ -1853,8 +2065,9 @@ function dedupeMedia(items) {
       return;
     }
     const current = kept[duplicateIndex];
-    const pixels = media => (Number(media.width) || 0) * (Number(media.height) || 0);
-    if (pixels(item) > pixels(current)) kept[duplicateIndex] = item;
+    kept[duplicateIndex] = clientVisualQualityRank(item) > clientVisualQualityRank(current)
+      ? mergeClientDuplicateMeta(item, current)
+      : mergeClientDuplicateMeta(current, item);
   });
   return kept;
 }
@@ -3466,6 +3679,10 @@ async function runSearchWithCurrentControls(options = {}) {
     statsBar.classList.add('hidden');
     filterInput.value = '';
     document.getElementById('source-filter').value = 'all';
+    selectedSourceFilters.clear();
+    discoveredWaybackDomains = [];
+    selectedWaybackDomain = 'all';
+    selectedWaybackYear = 'all';
   }
 
   let serverData = { images: [], videos: [], status: {} };
@@ -3557,11 +3774,13 @@ async function runSearchWithCurrentControls(options = {}) {
             ...(domainSeedData.videos || [])
           ], query)
         : [];
+      discoveredWaybackDomains = [...new Set([...discoveredWaybackDomains, ...extractedDomains])].slice(0, 12);
       waybackData = await fetchWaybackMachineCDX(query, extractedDomains, (partialData) => {
         if (isActiveSearch(token, signal)) mergeSearchData(partialData);
       }, signal);
       assertActiveSearch(token, signal);
       mergeSearchData(waybackData);
+      renderWaybackExplorer();
     }
 
     await Promise.allSettled(serverTasks);
@@ -3682,7 +3901,7 @@ function renderMedia() {
         </div>
         <div class="media-card-details">
           <span class="media-card-title" title="${escapeHtml(img.title)}">${escapeHtml(img.title)}</span>
-          <span class="media-card-submeta">${escapeHtml(qualityStateText(img))}${img.qualityLabel ? ` · ${escapeHtml(img.qualityLabel)}` : ''} · ${escapeHtml((img.matchReasons || []).slice(0, 2).join(' · '))}</span>
+          <span class="media-card-submeta">${escapeHtml(qualityStateText(img))}${img.qualityLabel ? ` · ${escapeHtml(img.qualityLabel)}` : ''}${Array.isArray(img.alsoFoundOn) && img.alsoFoundOn.length > 1 ? `<span class="cross-source-badge" title="Également trouvé sur : ${escapeHtml(img.alsoFoundOn.join(', '))}">+${img.alsoFoundOn.length - 1} sources</span>` : ''} · ${escapeHtml((img.matchReasons || []).slice(0, 2).join(' · '))}</span>
         </div>
       `;
       
@@ -3815,25 +4034,150 @@ function currentFilterBase() {
   };
 }
 
+function extractWaybackYear(item) {
+  const match = String(item?.url || item?.link || '').match(/web\.archive\.org\/web\/(\d{4})\d{4,10}/i);
+  return match ? match[1] : '';
+}
+
+function extractWaybackDomain(item) {
+  if (item?.archivedDomain) return String(item.archivedDomain).toLowerCase();
+  const match = String(item?.url || item?.link || '').match(/web\.archive\.org\/web\/\d+[a-z_]*\/https?:\/\/([^/?#]+)/i);
+  return match ? match[1].replace(/^www\./i, '').toLowerCase() : '';
+}
+
+function renderWaybackExplorer() {
+  if (!waybackExplorer || !waybackDomainPills || !waybackYearPills) return;
+  const base = currentFilterBase();
+  const waybackItems = [...base.images, ...base.videos].filter(item => mediaSourceId(item) === 'wayback');
+  const domainCounts = new Map();
+  discoveredWaybackDomains.forEach(domain => {
+    const clean = String(domain || '').replace(/^www\./i, '').toLowerCase();
+    if (clean) domainCounts.set(clean, 0);
+  });
+  const yearCounts = new Map();
+  waybackItems.forEach(item => {
+    const dom = extractWaybackDomain(item);
+    if (dom) domainCounts.set(dom, (domainCounts.get(dom) || 0) + 1);
+    const year = extractWaybackYear(item);
+    if (year) yearCounts.set(year, (yearCounts.get(year) || 0) + 1);
+  });
+
+  if (domainCounts.size === 0 && yearCounts.size === 0) {
+    waybackExplorer.classList.add('hidden');
+    return;
+  }
+
+  waybackExplorer.classList.remove('hidden');
+  if (waybackExplorerSummary) {
+    waybackExplorerSummary.textContent = `${domainCounts.size} domaine(s) · ${waybackItems.length} médias archivés`;
+  }
+
+  waybackDomainPills.innerHTML = '';
+  const allDomBtn = document.createElement('button');
+  allDomBtn.type = 'button';
+  allDomBtn.className = `wayback-pill${selectedWaybackDomain === 'all' ? ' active' : ''}`;
+  allDomBtn.textContent = `Tous (${waybackItems.length})`;
+  allDomBtn.addEventListener('click', () => {
+    selectedWaybackDomain = 'all';
+    applyFilters();
+  });
+  waybackDomainPills.appendChild(allDomBtn);
+
+  [...domainCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .forEach(([domain, count]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `wayback-pill${selectedWaybackDomain === domain ? ' active' : ''}`;
+      btn.textContent = count > 0 ? `${domain} (${count})` : `${domain} (scanner)`;
+      btn.title = count > 0 ? `Filtrer sur ${domain}` : `Scanner les snapshots Wayback de ${domain}`;
+      btn.addEventListener('click', async () => {
+        if (count === 0) {
+          btn.disabled = true;
+          btn.textContent = `${domain} (scan...)`;
+          const res = await fetchWaybackDomainCDX(domain, currentSearchQuery || domain);
+          if (res.images.length || res.videos.length) {
+            mergeSearchData(res);
+          }
+          selectedWaybackDomain = domain;
+          applyFilters();
+        } else {
+          selectedWaybackDomain = selectedWaybackDomain === domain ? 'all' : domain;
+          applyFilters();
+        }
+      });
+      waybackDomainPills.appendChild(btn);
+    });
+
+  waybackYearPills.innerHTML = '';
+  const allYearBtn = document.createElement('button');
+  allYearBtn.type = 'button';
+  allYearBtn.className = `wayback-pill${selectedWaybackYear === 'all' ? ' active' : ''}`;
+  allYearBtn.textContent = 'Toutes les années';
+  allYearBtn.addEventListener('click', () => {
+    selectedWaybackYear = 'all';
+    applyFilters();
+  });
+  waybackYearPills.appendChild(allYearBtn);
+
+  [...yearCounts.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .forEach(([year, count]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `wayback-pill${selectedWaybackYear === year ? ' active' : ''}`;
+      btn.textContent = `${year} (${count})`;
+      btn.addEventListener('click', () => {
+        selectedWaybackYear = selectedWaybackYear === year ? 'all' : year;
+        applyFilters();
+      });
+      waybackYearPills.appendChild(btn);
+    });
+}
+
 function applyFilters() {
   const textTerm = filterInput.value.toLowerCase().trim();
   const sourceTerm = document.getElementById('source-filter').value.toLowerCase().trim();
   const base = currentFilterBase();
+  const hasMultiSourceFilter = selectedSourceFilters.size > 0;
   const matchesActiveFilters = item => {
     const searchableText = `${item.title || ''} ${item.source || ''}`.toLowerCase();
     const matchesText = !textTerm || searchableText.includes(textTerm);
-    const matchesSource = sourceTerm === 'all' || mediaSourceId(item) === sourceTerm;
-    return matchesText && matchesSource;
+    const itemSource = mediaSourceId(item);
+    const matchesSource = hasMultiSourceFilter
+      ? selectedSourceFilters.has(itemSource)
+      : (sourceTerm === 'all' || mediaSourceId(item) === sourceTerm);
+    const matchesWaybackDom = selectedWaybackDomain === 'all'
+      || (itemSource === 'wayback' && extractWaybackDomain(item) === selectedWaybackDomain);
+    const matchesWaybackYr = selectedWaybackYear === 'all'
+      || (itemSource === 'wayback' && extractWaybackYear(item) === selectedWaybackYear);
+    return matchesText && matchesSource && matchesWaybackDom && matchesWaybackYr;
   };
 
   filteredImages = base.images.filter(matchesActiveFilters);
   filteredVideos = base.videos.filter(matchesActiveFilters);
 
   renderMedia();
+  renderWaybackExplorer();
 }
 
 filterInput.addEventListener('input', applyFilters);
-document.getElementById('source-filter').addEventListener('change', applyFilters);
+document.getElementById('source-filter').addEventListener('change', () => {
+  selectedSourceFilters.clear();
+  const val = document.getElementById('source-filter').value.toLowerCase().trim();
+  if (val && val !== 'all') selectedSourceFilters.add(val);
+  applyFilters();
+});
+if (btnResetSourceFilter) {
+  btnResetSourceFilter.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    selectedSourceFilters.clear();
+    const sourceSelect = document.getElementById('source-filter');
+    if (sourceSelect) sourceSelect.value = 'all';
+    applyFilters();
+  });
+}
 
 // ----------------------------------------------------
 // LIGHTBOX MODAL OPERATION
@@ -4189,11 +4533,16 @@ function updateStatsDashboard() {
   statsBreakdownBars.innerHTML = '';
   const sourceSelect = document.getElementById('source-filter');
   const currentFilter = (sourceSelect?.value || 'all').toLowerCase().trim();
+  const activeFilters = selectedSourceFilters.size > 0
+    ? new Set(selectedSourceFilters)
+    : (currentFilter && currentFilter !== 'all' ? new Set([currentFilter]) : new Set());
 
-  if (currentFilter && currentFilter !== 'all') {
+  if (activeFilters.size > 0) {
     statsBreakdownBars.classList.add('has-active-filter');
+    btnResetSourceFilter?.classList.remove('hidden');
   } else {
     statsBreakdownBars.classList.remove('has-active-filter');
+    btnResetSourceFilter?.classList.add('hidden');
   }
 
   const groupedSources = Object.fromEntries(Object.keys(SOURCE_GROUPS).map(group => [group, []]));
@@ -4203,10 +4552,10 @@ function updateStatsDashboard() {
   });
 
   if (sourceBreakdownSummary) {
-    const activeLabel = currentFilter && currentFilter !== 'all'
-      ? (sourceCatalogById.get(currentFilter)?.label || currentFilter)
+    const activeLabels = [...activeFilters].map(id => sourceCatalogById.get(id)?.label || id);
+    const activeSuffix = activeLabels.length
+      ? ` · filtre : ${activeLabels.slice(0, 3).join(', ')}${activeLabels.length > 3 ? ` +${activeLabels.length - 3}` : ''}`
       : '';
-    const activeSuffix = activeLabel ? ` · filtre : ${activeLabel}` : '';
     sourceBreakdownSummary.textContent = `${Object.keys(sourceCounts).length} sources · ${totalCount} médias${activeSuffix}`;
   }
 
@@ -4215,7 +4564,7 @@ function updateStatsDashboard() {
     if (sources.length === 0) return;
 
     const groupMediaTotal = sources.reduce((sum, source) => sum + (sourceCounts[source] || 0), 0);
-    const containsActiveFilter = Boolean(currentFilter && currentFilter !== 'all' && sources.includes(currentFilter));
+    const containsActiveFilter = sources.some(src => activeFilters.has(src));
     const drawer = document.createElement('details');
     drawer.className = `stats-drawer stats-drawer-${groupKey}`;
     drawer.dataset.sourceGroup = groupKey;
@@ -4239,7 +4588,7 @@ function updateStatsDashboard() {
     sources.forEach(source => {
       const count = sourceCounts[source];
       const percent = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
-      const isActive = currentFilter === source;
+      const isActive = activeFilters.has(source);
       const displayLabel = sourceCatalogById.get(source)?.label || source;
 
       const barContainer = document.createElement('div');
@@ -4258,27 +4607,49 @@ function updateStatsDashboard() {
         </div>
       `;
 
-      // Clicking toggles filtering by this source in Photos & Videos while keeping all panels visible
-      const toggleSourcePanel = () => {
+      // Clicking toggles filtering by this source (Ctrl/Cmd+Click multi-selects) while keeping all panels visible
+      const toggleSourcePanel = (multiSelect = false) => {
         if (!sourceSelect) return;
-        if (sourceSelect.value === source) {
-          sourceSelect.value = 'all';
-        } else {
-          if (![...sourceSelect.options].some(opt => opt.value === source)) {
+        const ensureOption = id => {
+          if (![...sourceSelect.options].some(opt => opt.value === id)) {
             const option = document.createElement('option');
-            option.value = source;
-            option.textContent = displayLabel;
+            option.value = id;
+            option.textContent = sourceCatalogById.get(id)?.label || id;
             sourceSelect.appendChild(option);
           }
+        };
+        if (multiSelect) {
+          if (selectedSourceFilters.size === 0 && currentFilter && currentFilter !== 'all') {
+            selectedSourceFilters.add(currentFilter);
+          }
+          if (selectedSourceFilters.has(source)) {
+            selectedSourceFilters.delete(source);
+          } else {
+            selectedSourceFilters.add(source);
+          }
+          if (selectedSourceFilters.size === 1) {
+            const only = [...selectedSourceFilters][0];
+            ensureOption(only);
+            sourceSelect.value = only;
+          } else {
+            sourceSelect.value = 'all';
+          }
+        } else if (activeFilters.size === 1 && activeFilters.has(source)) {
+          selectedSourceFilters.clear();
+          sourceSelect.value = 'all';
+        } else {
+          selectedSourceFilters.clear();
+          selectedSourceFilters.add(source);
+          ensureOption(source);
           sourceSelect.value = source;
         }
         applyFilters();
       };
-      barContainer.addEventListener('click', toggleSourcePanel);
+      barContainer.addEventListener('click', event => toggleSourcePanel(Boolean(event.ctrlKey || event.metaKey)));
       barContainer.addEventListener('keydown', event => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
-          toggleSourcePanel();
+          toggleSourcePanel(Boolean(event.ctrlKey || event.metaKey));
         }
       });
 
@@ -4300,56 +4671,79 @@ btnDownloadZip.addEventListener('click', async () => {
     alert("Aucune photo disponible à télécharger.");
     return;
   }
-  
+
   const originalBtnText = btnDownloadZip.innerHTML;
   btnDownloadZip.disabled = true;
-  btnDownloadZip.innerHTML = '<span class="loader-spinner" style="padding:0;display:inline-block;vertical-align:middle;margin-right:0.5rem;"><span class="spinner" style="width:1rem;height:1rem;border-width:2px;margin:0;"></span></span> Compression...';
-  
-  addConsoleLog(`Démarrage de la génération de l'archive ZIP pour ${filteredImages.length} images...`, 'info');
-  
+  const total = filteredImages.length;
+  const updateProgress = (done) => {
+    btnDownloadZip.innerHTML = `<span class="loader-spinner" style="padding:0;display:inline-block;vertical-align:middle;margin-right:0.5rem;"><span class="spinner" style="width:1rem;height:1rem;border-width:2px;margin:0;"></span></span> ZIP ${done}/${total}...`;
+  };
+  updateProgress(0);
+  addConsoleLog(`Démarrage du téléchargement ZIP parallèle (x4) pour ${total} images...`, 'info');
+
   const zip = new JSZip();
-  const folder = zip.folder("mediagatherer_photos");
-  
-  let successCount = 0;
-  let failCount = 0;
-  
-  for (let i = 0; i < filteredImages.length; i++) {
-    const img = filteredImages[i];
-    const fileUrl = img.url;
-    
-    // Create clean file name
-    let fileName = img.title ? img.title.replace(/[^a-z0-9]/gi, '_').toLowerCase() : 'photo';
-    fileName = `${fileName.substring(0, 30)}_${i}`;
-    
-    let ext = 'jpg';
-    const matchExt = fileUrl.match(/\.(jpg|jpeg|png|gif|webp)/i);
-    if (matchExt) ext = matchExt[1].toLowerCase();
-    fileName = `${fileName}.${ext}`;
-    
-    try {
-      // Fetch image through CORS bypass proxy
-      const proxyUrl = `${API_BASE}/api/proxy?url=${encodeURIComponent(fileUrl)}`;
-      const res = await fetch(proxyUrl);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      
-      const blob = await res.blob();
-      folder.file(fileName, blob);
-      successCount++;
-      
-      if (successCount % 5 === 0 || successCount === filteredImages.length) {
-        addConsoleLog(`ZIP : téléchargement en cours... (${successCount}/${filteredImages.length} images)`, 'info');
+  const folder = zip.folder('mediagatherer_photos');
+  const manifest = {
+    generatedAt: new Date().toISOString(),
+    query: currentSearchQuery || '',
+    totalRequested: total,
+    downloaded: [],
+    failed: [],
+    filteredVideos: filteredVideos.map(v => ({ title: v.title || '', source: v.source || '', url: v.url || '', duration: v.duration || '' }))
+  };
+
+  let completed = 0;
+  let cursor = 0;
+  const concurrency = Math.min(4, total);
+
+  const worker = async () => {
+    while (cursor < total) {
+      const i = cursor;
+      cursor += 1;
+      const img = filteredImages[i];
+      const fileUrl = img.url;
+      const srcSlug = safeCssToken(mediaSourceId(img) || 'media').slice(0, 20);
+      const titleSlug = (img.title ? img.title.replace(/[^a-z0-9]/gi, '_').toLowerCase() : 'photo').slice(0, 32) || 'photo';
+      const matchExt = String(fileUrl || '').match(/\.(jpg|jpeg|png|gif|webp|avif)(?:[?#]|$)/i);
+      const ext = matchExt ? matchExt[1].toLowerCase() : 'jpg';
+      const fileName = `${srcSlug}_${String(i + 1).padStart(3, '0')}_${titleSlug}.${ext}`;
+
+      try {
+        const proxyUrl = `${API_BASE}/api/proxy?url=${encodeURIComponent(fileUrl)}`;
+        const res = await fetch(proxyUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        folder.file(fileName, blob);
+        manifest.downloaded.push({
+          fileName,
+          source: img.source || '',
+          url: fileUrl,
+          title: img.title || '',
+          width: img.width || null,
+          height: img.height || null,
+          qualityState: img.qualityState || ''
+        });
+      } catch (err) {
+        manifest.failed.push({ url: fileUrl, source: img.source || '', title: img.title || '', error: err.message });
+      } finally {
+        completed += 1;
+        updateProgress(completed);
+        if (completed % 5 === 0 || completed === total) {
+          addConsoleLog(`ZIP : ${completed}/${total} traité(s) (${manifest.downloaded.length} OK, ${manifest.failed.length} échec(s))`, 'info');
+        }
       }
-    } catch (err) {
-      console.warn(`Failed to package image ${fileUrl}:`, err.message);
-      failCount++;
     }
-  }
-  
-  if (successCount > 0) {
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+
+  if (manifest.downloaded.length > 0) {
     try {
-      const content = await zip.generateAsync({ type: "blob" });
-      saveAs(content, "mediagatherer_photos.zip");
-      addConsoleLog(`ZIP généré avec succès ! ${successCount} images archivées (${failCount} échecs).`, 'success');
+      const content = await zip.generateAsync({ type: 'blob' });
+      const zipSlug = (currentSearchQuery || 'photos').replace(/[^a-z0-9]+/gi, '_').toLowerCase().slice(0, 32) || 'photos';
+      saveAs(content, `mediagatherer_${zipSlug}.zip`);
+      addConsoleLog(`ZIP généré : ${manifest.downloaded.length} images + manifest.json (${manifest.failed.length} échecs).`, 'success');
     } catch (err) {
       addConsoleLog(`Erreur de génération ZIP : ${err.message}`, 'error');
     }
@@ -4357,7 +4751,7 @@ btnDownloadZip.addEventListener('click', async () => {
     addConsoleLog(`Échec : aucune image n'a pu être récupérée pour le ZIP.`, 'error');
     alert("Impossible de générer le ZIP : toutes les images ont échoué au téléchargement.");
   }
-  
+
   btnDownloadZip.disabled = false;
   btnDownloadZip.innerHTML = originalBtnText;
 });
@@ -4617,6 +5011,49 @@ async function initializeSourceDrawers() {
   populateSourceFilter();
   updateSourceDrawerCounts();
   lucide.createIcons();
+
+  if (sourceCatalogSearch) {
+    sourceCatalogSearch.addEventListener('input', () => {
+      const q = sourceCatalogSearch.value.trim().toLowerCase();
+      sourcesList.querySelectorAll('.source-chip').forEach(chip => {
+        const input = chip.querySelector('input[type="checkbox"]');
+        const isAdultHidden = chip.classList.contains('adult-source') && (safeSearchToggle ? safeSearchToggle.checked : true);
+        if (isAdultHidden) {
+          chip.classList.add('hidden');
+          return;
+        }
+        const haystack = `${input?.value || ''} ${chip.textContent || ''}`.toLowerCase();
+        chip.classList.toggle('hidden', Boolean(q && !haystack.includes(q)));
+      });
+      if (q) {
+        sourcesList.querySelectorAll('.source-drawer').forEach(drawer => {
+          const hasMatch = Boolean(drawer.querySelector('.source-chip:not(.hidden)'));
+          if (hasMatch) drawer.open = true;
+        });
+      }
+    });
+  }
+
+  void refreshSourceHealthBadges();
+}
+
+async function refreshSourceHealthBadges() {
+  try {
+    const res = await fetch(`${API_BASE}/api/sources/health`);
+    if (!res.ok) return;
+    const payload = await res.json();
+    const health = payload?.health || {};
+    Object.entries(health).forEach(([id, info]) => {
+      const dot = document.getElementById(`dot-${id}`);
+      if (!dot || !info) return;
+      if (info.state && info.state !== 'untested') {
+        const latency = info.avgMs != null ? ` (${info.avgMs} ms)` : '';
+        dot.title = `Santé : ${info.state}${latency}${info.lastError ? ` · ${info.lastError}` : ''}`;
+      }
+    });
+  } catch {
+    // non-fatal
+  }
 }
 
 function updateSourceStatusDot(source, state) {

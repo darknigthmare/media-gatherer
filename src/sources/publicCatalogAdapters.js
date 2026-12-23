@@ -1417,6 +1417,92 @@ async function runAnilist(query, deps) {
   };
 }
 
+function parseGbifResults(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.results) ? payload.results : [];
+  const media = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const species = String(row.species || row.scientificName || row.vernacularName || '').trim();
+    const context = `${species} ${row.scientificName || ''} ${row.country || ''} ${row.locality || ''} ${(row.media || []).map(m => m?.description || '').join(' ')}`;
+    if (query && !matchesQuery(context, query)) continue;
+    const link = row.key ? `https://www.gbif.org/occurrence/${encodeURIComponent(row.key)}` : '';
+    const imgMedia = (Array.isArray(row.media) ? row.media : []).find(m => m?.identifier && /^https?:\/\//i.test(m.identifier));
+    if (!imgMedia) continue;
+    if (link) pageSamples.push({ url: link, title: species || `GBIF ${row.key}` });
+    media.push({
+      type: 'image',
+      url: imgMedia.identifier,
+      thumbnail: imgMedia.identifier,
+      link: link || imgMedia.identifier,
+      title: species || imgMedia.description || `GBIF ${row.key || ''}`.trim(),
+      description: [row.country, row.eventDate?.slice(0, 10), imgMedia.rightsHolder || imgMedia.creator].filter(Boolean).join(' - '),
+      bestDeclared: true,
+      trustedContext: true
+    });
+  }
+  return { media, pageSamples };
+}
+
+function parseSpaceflightNewsResults(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.results) ? payload.results : [];
+  const media = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const title = String(row.title || '').trim();
+    const summary = String(row.summary || '').trim();
+    if (!title || (query && !matchesQuery(`${title} ${summary} ${row.news_site || ''}`, query))) continue;
+    const imgUrl = String(row.image_url || '').trim();
+    if (!imgUrl || !/^https?:\/\//i.test(imgUrl)) continue;
+    const link = String(row.url || '').trim() || imgUrl;
+    pageSamples.push({ url: link, title });
+    media.push({
+      type: 'image',
+      url: imgUrl,
+      thumbnail: imgUrl,
+      link,
+      title,
+      description: [row.news_site, row.published_at?.slice(0, 10), summary.slice(0, 200)].filter(Boolean).join(' - '),
+      bestDeclared: true,
+      trustedContext: true
+    });
+  }
+  return { media, pageSamples };
+}
+
+async function runGbif(query, deps) {
+  const params = new URLSearchParams({ q: String(query || '').trim(), mediaType: 'StillImage', limit: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://api.gbif.org/v1/occurrence/search?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseGbifResults(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'gbif', deps);
+  return {
+    ...normalized,
+    status: statusFor('gbif-api', normalized.images, normalized.videos, {
+      note: 'API ouverte GBIF Biodiversity',
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runSpaceflightNews(query, deps) {
+  const params = new URLSearchParams({ search: String(query || '').trim(), limit: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://api.spaceflightnewsapi.net/v4/articles/?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseSpaceflightNewsResults(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'spaceflightnews', deps);
+  return {
+    ...normalized,
+    status: statusFor('spaceflightnews-api', normalized.images, normalized.videos, {
+      note: 'API publique Spaceflight News',
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
 async function runPublicCatalogSource(sourceId, query, options = {}, deps = {}) {
   const scoped = {
     ...deps,
@@ -1446,6 +1532,8 @@ async function runPublicCatalogSource(sourceId, query, options = {}, deps = {}) 
   if (sourceId === 'derpibooru') return runDerpibooru(query, options, scoped);
   if (sourceId === 'kitsu') return runKitsu(query, scoped);
   if (sourceId === 'anilist') return runAnilist(query, scoped);
+  if (sourceId === 'gbif') return runGbif(query, scoped);
+  if (sourceId === 'spaceflightnews') return runSpaceflightNews(query, scoped);
   return null;
 }
 
@@ -1476,5 +1564,7 @@ module.exports = {
   parseInaturalistObservations,
   parseDerpibooruImages,
   parseKitsuResults,
-  parseAnilistResults
+  parseAnilistResults,
+  parseGbifResults,
+  parseSpaceflightNewsResults
 };
