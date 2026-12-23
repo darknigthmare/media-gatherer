@@ -196,3 +196,17 @@ test('la veille locale planifie seulement les recherches dues sans chevauchement
   assert.match(app, /void loadMonitors\(\)\.then\(startMonitorScheduler\)/);
   assert.match(css, /\.monitor-controls\s*\{/);
 });
+
+test('la repartition des sources conserve tous les compteurs, garde le tiroir actif ouvert et stylise NSFW en rose / inactifs grises', () => {
+  const stats = functionBody('updateStatsDashboard');
+  assert.match(stats, /const base = currentFilterBase\(\)/);
+  assert.match(stats, /preSourceMedia/);
+  assert.doesNotMatch(stats, /const allMedia = \[\.\.\.filteredImages, \.\.\.filteredVideos\]/);
+  assert.match(stats, /previousDrawerState/);
+  assert.match(stats, /containsActiveFilter/);
+  assert.match(stats, /source-group-\$\{groupKey\}/);
+  assert.match(stats, /statsBreakdownBars\.classList\.add\('has-active-filter'\)/);
+  assert.match(css, /\.stat-bar-container\.source-group-nsfw\s*\{[^}]*244,\s*63,\s*94/s);
+  assert.match(css, /\.dashboard-body\.has-active-filter\s+\.stat-bar-container\s*\{[^}]*grayscale\(/s);
+  assert.match(css, /\.dashboard-body\.has-active-filter\s+\.stat-bar-container\.active\s*\{[^}]*grayscale\(0%\)/s);
+});

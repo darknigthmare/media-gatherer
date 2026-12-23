@@ -85,6 +85,14 @@ const {
   parseCivitaiResults,
   parseRedtubeApiResults,
   parseE621Posts,
+  parseClevelandArtResults,
+  parseVamResults,
+  parseItunesResults,
+  parseDeezerArtists,
+  parseInaturalistObservations,
+  parseDerpibooruImages,
+  parseKitsuResults,
+  parseAnilistResults,
   isLikelyFileHosterUrl,
   coomerProfileMatches,
   decodeWarcHtml,
@@ -1031,9 +1039,10 @@ test('garde les contrats DOM et le registre de sources synchronises', async () =
     'fanvue', 'chaturbate', 'stripchat', 'camsoda', 'livejasmin', 'indexxx', 'boobpedia', 'gelbooru', 'danbooru',
     'pixelfed', 'pexels', 'giphy',
     'wikipedia', 'tvmaze', 'openlibrary', 'nasalibrary', 'loc', 'metmuseum', 'safebooru', 'yandere', 'konachan',
-    'yandex', 'bingvideos', 'civitai', 'redtube', 'e621', 'porntrex'
+    'yandex', 'bingvideos', 'civitai', 'redtube', 'e621', 'porntrex',
+    'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist'
   ];
-  assert.equal(sourceIds.length, 112);
+  assert.equal(sourceIds.length, 120);
   assert.ok(['openverse', 'snapchat', 'threads', ...addedSources].every(sourceId => sourceIds.includes(sourceId)));
   assert.match(client, /fetch\(`\$\{API_BASE\}\/api\/sources`\)/);
   assert.match(client, /createSourceChip\(source\)/);
@@ -1296,4 +1305,80 @@ test('normalise les 9 nouvelles sources catalogue public et l API RedGIFs v2', (
   }]);
   assert.equal(e6.media.length, 1);
   assert.equal(e6.media[0].type, 'video');
+});
+
+test('normalise les 8 nouvelles sources publiques (musees, musique, communautes, anime)', () => {
+  const cma = parseClevelandArtResults({
+    data: [{
+      accession_number: '1958.39',
+      title: 'The Red Kerchief',
+      tombstone: 'Claude Monet, oil on fabric',
+      url: 'https://clevelandart.org/art/1958.39',
+      images: { print: { url: 'https://cdn.cma.test/print.jpg', width: 2732, height: 3400 }, web: { url: 'https://cdn.cma.test/web.jpg', width: 723, height: 900 } }
+    }]
+  }, 'Monet');
+  assert.equal(cma.media.length, 1);
+  assert.equal(cma.media[0].originalConfirmed, true);
+
+  const vam = parseVamResults({
+    records: [{
+      systemNumber: 'O1476560',
+      objectType: 'Photograph',
+      _primaryTitle: 'A portrait of a man',
+      _primaryMaker: { name: 'Studio' },
+      _images: { _iiif_image_base_url: 'https://framemark.vam.ac.uk/collections/2026PP1985/', _primary_thumbnail: 'https://framemark.vam.ac.uk/collections/2026PP1985/thumb.jpg' }
+    }]
+  }, 'portrait');
+  assert.equal(vam.media.length, 1);
+  assert.match(vam.media[0].url, /!1200,1200/);
+
+  const itunes = parseItunesResults({
+    results: [{
+      kind: 'music-video',
+      artistName: 'David Bowie',
+      trackName: 'Space Oddity',
+      artworkUrl100: 'https://is1-ssl.mzstatic.com/image/100x100bb.jpg',
+      previewUrl: 'https://video-ssl.itunes.apple.com/preview.m4v',
+      artistViewUrl: 'https://music.apple.com/artist/david-bowie'
+    }]
+  }, 'David Bowie');
+  assert.equal(itunes.media.length, 1);
+  assert.equal(itunes.media[0].type, 'video');
+  assert.equal(itunes.aliases[0].value, 'David Bowie');
+
+  const deezer = parseDeezerArtists({
+    data: [{ id: 997, name: 'David Bowie', link: 'https://www.deezer.com/artist/997', picture_xl: 'https://cdn.dz.test/1000.jpg' }]
+  }, 'David Bowie');
+  assert.equal(deezer.media.length, 1);
+  assert.equal(deezer.accounts[0], 'https://www.deezer.com/artist/997');
+
+  const inat = parseInaturalistObservations({
+    results: [{
+      id: 42,
+      uri: 'https://www.inaturalist.org/observations/42',
+      taxon: { preferred_common_name: 'Red Fox' },
+      user: { login: 'naturalist1' },
+      photos: [{ url: 'https://inat.test/photos/1/square.jpg', original_dimensions: { width: 2048, height: 1365 } }]
+    }]
+  }, 'fox');
+  assert.equal(inat.media.length, 1);
+  assert.match(inat.media[0].url, /\/large\.jpg$/);
+
+  const derp = parseDerpibooruImages({
+    images: [{ id: 99, format: 'webm', width: 1280, height: 720, tags: ['landscape', 'safe'], representations: { full: 'https://derpicdn.net/99.webm', medium: 'https://derpicdn.net/99.jpg' } }]
+  }, 'landscape');
+  assert.equal(derp.media.length, 1);
+  assert.equal(derp.media[0].type, 'video');
+
+  const kitsu = parseKitsuResults({
+    data: [{ attributes: { slug: 'naruto', canonicalTitle: 'Naruto', posterImage: { original: 'https://media.kitsu.app/orig.jpg', small: 'https://media.kitsu.app/small.jpg' }, youtubeVideoId: 'abc123' } }]
+  }, 'naruto');
+  assert.equal(kitsu.media.length, 2);
+  assert.equal(kitsu.media[1].type, 'video');
+
+  const ani = parseAnilistResults({
+    data: { Page: { staff: [{ id: 1, name: { full: 'Hayao Miyazaki', native: '宮崎駿', alternative: [] }, image: { large: 'https://s4.anilist.co/large.png' }, siteUrl: 'https://anilist.co/staff/1' }], characters: [] } }
+  }, 'Miyazaki');
+  assert.equal(ani.media.length, 1);
+  assert.equal(ani.aliases.length, 2);
 });

@@ -3,7 +3,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
 const axios = require('axios');
-const cheerio = require('cheerio');
+const cheerio = require('./src/utils/htmlQuery');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -69,7 +69,15 @@ const {
   parseBingVideoResults,
   parseCivitaiResults,
   parseRedtubeApiResults,
-  parseE621Posts
+  parseE621Posts,
+  parseClevelandArtResults,
+  parseVamResults,
+  parseItunesResults,
+  parseDeezerArtists,
+  parseInaturalistObservations,
+  parseDerpibooruImages,
+  parseKitsuResults,
+  parseAnilistResults
 } = require('./src/sources/publicCatalogAdapters');
 const {
   coomerProfileMatches,
@@ -617,7 +625,15 @@ function sourceDomain(sourceId) {
     civitai: 'civitai.com',
     redtube: 'redtube.com',
     e621: 'e621.net',
-    porntrex: 'porntrex.com'
+    porntrex: 'porntrex.com',
+    clevelandart: 'clevelandart.org',
+    vam: 'collections.vam.ac.uk',
+    itunes: 'music.apple.com',
+    deezer: 'deezer.com',
+    inaturalist: 'inaturalist.org',
+    derpibooru: 'derpibooru.org',
+    kitsu: 'kitsu.app',
+    anilist: 'anilist.co'
   };
   return domains[sourceId] || `${sourceId}.com`;
 }
@@ -1537,7 +1553,15 @@ function sourceSearchUrls(sourceId, query, options = {}) {
     civitai: `https://civitai.com/search/models?query=${encoded}`,
     redtube: `https://www.redtube.com/?search=${encoded}`,
     e621: `https://e621.net/posts?tags=${encoded}`,
-    porntrex: `https://www.porntrex.com/search/${dashSlug}/`
+    porntrex: `https://www.porntrex.com/search/${dashSlug}/`,
+    clevelandart: `https://www.clevelandart.org/art/collection/search?search=${encoded}`,
+    vam: `https://collections.vam.ac.uk/search/?q=${encoded}`,
+    itunes: `https://music.apple.com/search?term=${encoded}`,
+    deezer: `https://www.deezer.com/search/${encoded}`,
+    inaturalist: `https://www.inaturalist.org/observations?q=${encoded}`,
+    derpibooru: `https://derpibooru.org/search?q=${encoded}`,
+    kitsu: `https://kitsu.app/explore/anime?text=${encoded}`,
+    anilist: `https://anilist.co/search/staff?search=${encoded}`
   };
   const configuredDirect = direct[sourceId] || `https://${sourceDomain(sourceId)}/search/${encoded}`;
   const urls = Array.isArray(configuredDirect) ? [...configuredDirect] : [configuredDirect];
@@ -2256,6 +2280,7 @@ async function scrapeDedicatedPublicSource(sourceId, query, options = {}) {
   }
   const catalog = await runPublicCatalogSource(sourceId, query, options, {
     fetchText,
+    postJson,
     fetchPage,
     enrichMedia,
     dedupeBestMedia,
@@ -4240,7 +4265,8 @@ function sourceAdapterContract(source) {
     'tumblr', 'twitch', 'stashdb', 'commoncrawl', 'searxng', 'lemmy', 'github', 'odysee', 'musicbrainz',
     'gdelt', 'podcastindex', 'pixelfed', 'pexels', 'giphy', 'gelbooru', 'danbooru',
     'wikipedia', 'tvmaze', 'openlibrary', 'nasalibrary', 'loc', 'metmuseum', 'safebooru', 'yandere', 'konachan',
-    'yandex', 'bingvideos', 'civitai', 'redtube', 'e621'
+    'yandex', 'bingvideos', 'civitai', 'redtube', 'e621',
+    'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist'
   ]);
   const provider = CONNECTION_PROVIDERS[source.id];
   const optionalAuth = /optional/i.test(source.auth || '');
@@ -5274,6 +5300,14 @@ app.locals.testables = {
   parseCivitaiResults,
   parseRedtubeApiResults,
   parseE621Posts,
+  parseClevelandArtResults,
+  parseVamResults,
+  parseItunesResults,
+  parseDeezerArtists,
+  parseInaturalistObservations,
+  parseDerpibooruImages,
+  parseKitsuResults,
+  parseAnilistResults,
   isLikelyFileHosterUrl,
   coomerProfileMatches,
   decodeWarcHtml,

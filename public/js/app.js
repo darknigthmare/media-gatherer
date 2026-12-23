@@ -4145,16 +4145,33 @@ btnToggleFav.addEventListener('click', () => {
 // STATISTICS DASHBOARD
 // ----------------------------------------------------
 function updateStatsDashboard() {
-  const totalCount = filteredImages.length + filteredVideos.length;
+  const textTerm = filterInput.value.toLowerCase().trim();
+  const base = currentFilterBase();
+  const matchesTextOnly = item => {
+    if (!textTerm) return true;
+    const searchableText = `${item.title || ''} ${item.source || ''}`.toLowerCase();
+    return searchableText.includes(textTerm);
+  };
+  const preSourceMedia = [
+    ...base.images.filter(matchesTextOnly),
+    ...base.videos.filter(matchesTextOnly)
+  ];
+  const totalCount = preSourceMedia.length;
   if (totalCount === 0) {
     statsDashboard.classList.add('hidden');
     if (sourceBreakdownSummary) sourceBreakdownSummary.textContent = '0 source active';
     return;
   }
-  
-  // Count media by source
+
+  // Preserve open/closed state of existing breakdown group drawers across re-renders
+  const previousDrawerState = {};
+  statsBreakdownBars.querySelectorAll('details.stats-drawer[data-source-group]').forEach(el => {
+    previousDrawerState[el.dataset.sourceGroup] = el.open;
+  });
+
+  // Count media by source from pre-source-filter results so unselected sources remain visible & greyed out with real counts
   const sourceCounts = {};
-  
+
   // Initialize checked sources with 0 so they always show up in the dashboard
   const checkboxes = document.querySelectorAll('.sources-list input[type="checkbox"]');
   checkboxes.forEach(cb => {
@@ -4162,24 +4179,23 @@ function updateStatsDashboard() {
       sourceCounts[cb.value] = 0;
     }
   });
-  
-  const allMedia = [...filteredImages, ...filteredVideos];
-  allMedia.forEach(item => {
+
+  preSourceMedia.forEach(item => {
     const src = mediaSourceId(item);
-    // If the source is in our counts, increment it
     sourceCounts[src] = (sourceCounts[src] || 0) + 1;
   });
-  
+
   // Render source progress bars
   statsBreakdownBars.innerHTML = '';
-  const currentFilter = document.getElementById('source-filter').value.toLowerCase().trim();
-  
+  const sourceSelect = document.getElementById('source-filter');
+  const currentFilter = (sourceSelect?.value || 'all').toLowerCase().trim();
+
   if (currentFilter && currentFilter !== 'all') {
     statsBreakdownBars.classList.add('has-active-filter');
   } else {
     statsBreakdownBars.classList.remove('has-active-filter');
   }
-  
+
   const groupedSources = Object.fromEntries(Object.keys(SOURCE_GROUPS).map(group => [group, []]));
 
   Object.keys(sourceCounts).forEach(source => {
@@ -4187,62 +4203,91 @@ function updateStatsDashboard() {
   });
 
   if (sourceBreakdownSummary) {
-    sourceBreakdownSummary.textContent = `${Object.keys(sourceCounts).length} sources · ${totalCount} médias`;
+    const activeLabel = currentFilter && currentFilter !== 'all'
+      ? (sourceCatalogById.get(currentFilter)?.label || currentFilter)
+      : '';
+    const activeSuffix = activeLabel ? ` · filtre : ${activeLabel}` : '';
+    sourceBreakdownSummary.textContent = `${Object.keys(sourceCounts).length} sources · ${totalCount} médias${activeSuffix}`;
   }
 
   Object.entries(SOURCE_GROUPS).forEach(([groupKey, config]) => {
-    const sources = groupedSources[groupKey] || [];
+    const sources = (groupedSources[groupKey] || []).sort((a, b) => (sourceCounts[b] || 0) - (sourceCounts[a] || 0) || a.localeCompare(b));
     if (sources.length === 0) return;
 
+    const groupMediaTotal = sources.reduce((sum, source) => sum + (sourceCounts[source] || 0), 0);
+    const containsActiveFilter = Boolean(currentFilter && currentFilter !== 'all' && sources.includes(currentFilter));
     const drawer = document.createElement('details');
     drawer.className = `stats-drawer stats-drawer-${groupKey}`;
-    drawer.open = groupKey !== 'nsfw';
+    drawer.dataset.sourceGroup = groupKey;
+    drawer.open = containsActiveFilter
+      ? true
+      : (Object.prototype.hasOwnProperty.call(previousDrawerState, groupKey)
+        ? previousDrawerState[groupKey]
+        : (groupKey !== 'nsfw' || groupMediaTotal > 0));
     drawer.innerHTML = `
       <summary class="stats-drawer-summary">
         <span>
           <i data-lucide="${config.icon}"></i>
           ${config.title}
         </span>
-        <span>${sources.reduce((sum, source) => sum + (sourceCounts[source] || 0), 0)} médias</span>
+        <span>${groupMediaTotal} médias</span>
       </summary>
       <div class="stats-drawer-body"></div>
     `;
     const body = drawer.querySelector('.stats-drawer-body');
 
     sources.forEach(source => {
-    const count = sourceCounts[source];
-    const percent = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
-    const isActive = currentFilter === source;
-    
-    const barContainer = document.createElement('div');
-    barContainer.className = `stat-bar-container ${source} source-group-${groupKey}${isActive ? ' active' : ''}`;
-    barContainer.innerHTML = `
-      <div class="stat-bar-label">
-        <span class="source-name">${source}</span>
-        <span class="source-percent">${count} médias (${percent}%)</span>
-      </div>
-      <div class="stat-bar-bg">
-        <div class="stat-bar-fill ${source}" style="width: ${percent}%;"></div>
-      </div>
-    `;
-    
-    // Clicking toggles filtering by this source
-    barContainer.addEventListener('click', () => {
-      const sourceSelect = document.getElementById('source-filter');
-      if (sourceSelect.value === source) {
-        sourceSelect.value = 'all';
-      } else {
-        sourceSelect.value = source;
-      }
-      applyFilters();
-    });
-    
+      const count = sourceCounts[source];
+      const percent = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
+      const isActive = currentFilter === source;
+      const displayLabel = sourceCatalogById.get(source)?.label || source;
+
+      const barContainer = document.createElement('div');
+      barContainer.className = `stat-bar-container ${safeCssToken(source)} source-group-${groupKey}${isActive ? ' active' : ''}`;
+      barContainer.dataset.sourceId = source;
+      barContainer.setAttribute('role', 'button');
+      barContainer.setAttribute('tabindex', '0');
+      barContainer.setAttribute('aria-pressed', String(isActive));
+      barContainer.innerHTML = `
+        <div class="stat-bar-label">
+          <span class="source-name">${escapeHtml(displayLabel)}</span>
+          <span class="source-percent">${count} médias (${percent}%)</span>
+        </div>
+        <div class="stat-bar-bg">
+          <div class="stat-bar-fill ${safeCssToken(source)}" style="width: ${percent}%;"></div>
+        </div>
+      `;
+
+      // Clicking toggles filtering by this source in Photos & Videos while keeping all panels visible
+      const toggleSourcePanel = () => {
+        if (!sourceSelect) return;
+        if (sourceSelect.value === source) {
+          sourceSelect.value = 'all';
+        } else {
+          if (![...sourceSelect.options].some(opt => opt.value === source)) {
+            const option = document.createElement('option');
+            option.value = source;
+            option.textContent = displayLabel;
+            sourceSelect.appendChild(option);
+          }
+          sourceSelect.value = source;
+        }
+        applyFilters();
+      };
+      barContainer.addEventListener('click', toggleSourcePanel);
+      barContainer.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          toggleSourcePanel();
+        }
+      });
+
       body.appendChild(barContainer);
     });
 
     statsBreakdownBars.appendChild(drawer);
   });
-  
+
   statsDashboard.classList.remove('hidden');
   lucide.createIcons();
 }

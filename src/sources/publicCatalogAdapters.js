@@ -1,4 +1,4 @@
-const cheerio = require('cheerio');
+const cheerio = require('../utils/htmlQuery');
 
 const APP_USER_AGENT = 'MediaGatherer/1.9.0 (https://github.com/darknigthmare/media-gatherer)';
 
@@ -973,6 +973,450 @@ async function runE621(query, deps) {
   };
 }
 
+function parseClevelandArtResults(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.data) ? payload.data : [];
+  const media = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const title = String(row.title || '').trim();
+    const tombstone = String(row.tombstone || '').trim();
+    const creators = Array.isArray(row.creators) ? row.creators.map(c => c?.description || c?.name).filter(Boolean).join(', ') : '';
+    if (!title || (query && !matchesQuery(`${title} ${tombstone} ${creators}`, query))) continue;
+    const printImg = row.images?.print?.url || '';
+    const webImg = row.images?.web?.url || '';
+    if (!printImg && !webImg) continue;
+    const link = row.url || (row.accession_number ? `https://www.clevelandart.org/art/${encodeURIComponent(row.accession_number)}` : '');
+    if (link) pageSamples.push({ url: link, title });
+    media.push({
+      type: 'image',
+      url: printImg || webImg,
+      thumbnail: webImg || printImg,
+      link: link || printImg || webImg,
+      title: creators ? `${title} - ${creators}` : title,
+      description: tombstone.slice(0, 280),
+      width: Number(row.images?.print?.width || row.images?.web?.width || 0),
+      height: Number(row.images?.print?.height || row.images?.web?.height || 0),
+      originalConfirmed: Boolean(printImg),
+      trustedContext: true
+    });
+  }
+  return { media, pageSamples };
+}
+
+function parseVamResults(payload = {}, query = '') {
+  const records = Array.isArray(payload?.records) ? payload.records : [];
+  const media = [];
+  const pageSamples = [];
+  for (const rec of records) {
+    const title = String(rec._primaryTitle || rec.objectType || '').trim();
+    const maker = String(rec._primaryMaker?.name || '').trim();
+    const date = String(rec._primaryDate || '').trim();
+    if (query && !matchesQuery(`${title} ${maker} ${rec.objectType || ''} ${rec._primaryPlace || ''}`, query)) continue;
+    const base = String(rec._images?._iiif_image_base_url || '').replace(/\/+$/, '');
+    const thumb = String(rec._images?._primary_thumbnail || '').trim();
+    const fullUrl = base ? `${base}/full/!1200,1200/0/default.jpg` : thumb;
+    if (!fullUrl) continue;
+    const link = rec.systemNumber ? `https://collections.vam.ac.uk/item/${encodeURIComponent(rec.systemNumber)}` : fullUrl;
+    pageSamples.push({ url: link, title: title || rec.systemNumber || 'V&A object' });
+    media.push({
+      type: 'image',
+      url: fullUrl,
+      thumbnail: thumb || fullUrl,
+      link,
+      title: maker ? `${title || rec.objectType || 'V&A'} - ${maker}` : (title || rec.systemNumber || 'V&A object'),
+      description: [rec.objectType, maker, date].filter(Boolean).join(' - '),
+      bestDeclared: Boolean(base),
+      trustedContext: true
+    });
+  }
+  return { media, pageSamples };
+}
+
+function parseItunesResults(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.results) ? payload.results : [];
+  const media = [];
+  const aliases = [];
+  const accounts = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const artist = String(row.artistName || '').trim();
+    const track = String(row.trackName || row.collectionName || '').trim();
+    const context = `${artist} ${track} ${row.collectionName || ''} ${row.primaryGenreName || ''}`;
+    if (!artist && !track) continue;
+    if (query && !matchesQuery(context, query)) continue;
+    const link = row.trackViewUrl || row.collectionViewUrl || row.artistViewUrl || '';
+    if (link) pageSamples.push({ url: link, title: track || artist });
+    if (row.artistViewUrl) accounts.push(row.artistViewUrl);
+    if (artist) aliases.push({ value: artist, kind: 'display_name', confidence: 90, evidence: [row.artistViewUrl || link].filter(Boolean) });
+    const rawArt = String(row.artworkUrl100 || row.artworkUrl60 || '').trim();
+    const hiArt = rawArt ? rawArt.replace(/\/\d+x\d+bb\./i, '/600x600bb.') : '';
+    const preview = String(row.previewUrl || '').trim();
+    const isVideo = /\.(?:m4v|mp4|mov)(?:[?#]|$)/i.test(preview) || /video|movie|tv-episode/i.test(String(row.kind || ''));
+    if (isVideo && preview) {
+      media.push({
+        type: 'video',
+        url: preview,
+        thumbnail: hiArt || rawArt,
+        link: link || preview,
+        title: track ? `${artist ? `${artist} - ` : ''}${track}` : artist,
+        description: [row.kind, row.primaryGenreName, row.releaseDate?.slice(0, 10)].filter(Boolean).join(' - '),
+        duration: row.trackTimeMillis ? `${Math.round(row.trackTimeMillis / 1000)}s` : 'iTunes',
+        playback: 'direct',
+        trustedContext: true
+      });
+    } else if (hiArt) {
+      media.push({
+        type: 'image',
+        url: hiArt,
+        thumbnail: rawArt || hiArt,
+        link: link || hiArt,
+        title: track ? `${artist ? `${artist} - ` : ''}${track}` : artist,
+        description: [row.kind || row.wrapperType, row.primaryGenreName].filter(Boolean).join(' - '),
+        bestDeclared: true,
+        trustedContext: true
+      });
+    }
+  }
+  return { media, aliases, accounts: unique(accounts), pageSamples };
+}
+
+function parseDeezerArtists(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.data) ? payload.data : [];
+  const media = [];
+  const aliases = [];
+  const accounts = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const name = String(row.name || '').trim();
+    if (!name || (query && !matchesQuery(name, query))) continue;
+    const link = row.link || (row.id ? `https://www.deezer.com/artist/${row.id}` : '');
+    if (link) {
+      accounts.push(link);
+      pageSamples.push({ url: link, title: name });
+    }
+    aliases.push({ value: name, kind: 'display_name', confidence: 93, evidence: [link].filter(Boolean) });
+    const best = row.picture_xl || row.picture_big || row.picture_medium || row.picture || '';
+    const thumb = row.picture_medium || row.picture_big || best;
+    if (best) {
+      media.push({
+        type: 'image',
+        url: best,
+        thumbnail: thumb,
+        link: link || best,
+        title: name,
+        description: row.nb_fan ? `Deezer (${row.nb_fan} fans)` : 'Deezer artist',
+        width: row.picture_xl ? 1000 : 500,
+        height: row.picture_xl ? 1000 : 500,
+        originalConfirmed: Boolean(row.picture_xl),
+        trustedContext: true
+      });
+    }
+  }
+  return { media, aliases, accounts: unique(accounts), pageSamples };
+}
+
+function parseInaturalistObservations(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.results) ? payload.results : [];
+  const media = [];
+  const accounts = [];
+  const pageSamples = [];
+  for (const obs of rows) {
+    const species = String(obs.taxon?.preferred_common_name || obs.taxon?.name || obs.species_guess || '').trim();
+    const user = String(obs.user?.login || '').trim();
+    const context = `${species} ${obs.species_guess || ''} ${obs.description || ''} ${obs.place_guess || ''}`;
+    if (query && !matchesQuery(context, query)) continue;
+    const link = obs.uri || (obs.id ? `https://www.inaturalist.org/observations/${obs.id}` : '');
+    if (link) pageSamples.push({ url: link, title: species || `Observation ${obs.id}` });
+    if (user) accounts.push(`https://www.inaturalist.org/people/${encodeURIComponent(user)}`);
+    const photo = Array.isArray(obs.photos) ? obs.photos[0] : null;
+    const squareUrl = String(photo?.url || '').trim();
+    if (!squareUrl) continue;
+    const largeUrl = squareUrl.replace(/\/square\.(jpe?g|png|webp)/i, '/large.$1');
+    media.push({
+      type: 'image',
+      url: largeUrl,
+      thumbnail: squareUrl,
+      link: link || largeUrl,
+      title: species || `iNaturalist ${obs.id || ''}`.trim(),
+      description: [obs.place_guess, photo.attribution || (user ? `@${user}` : '')].filter(Boolean).join(' - '),
+      width: Number(photo.original_dimensions?.width || 0),
+      height: Number(photo.original_dimensions?.height || 0),
+      bestDeclared: largeUrl !== squareUrl,
+      trustedContext: true
+    });
+  }
+  return { media, accounts: unique(accounts), pageSamples };
+}
+
+function parseDerpibooruImages(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.images) ? payload.images : [];
+  const media = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const fullUrl = String(row.representations?.full || row.view_url || '').trim();
+    const thumbUrl = String(row.representations?.medium || row.representations?.small || row.representations?.thumb || fullUrl).trim();
+    if (!fullUrl) continue;
+    const tags = Array.isArray(row.tags) ? row.tags : [];
+    const format = String(row.format || '').toLowerCase();
+    const isVideo = ['webm', 'mp4', 'mov'].includes(format) || /\.(?:webm|mp4)(?:[?#]|$)/i.test(fullUrl);
+    const link = row.id ? `https://derpibooru.org/images/${row.id}` : fullUrl;
+    pageSamples.push({ url: link, title: tags.slice(0, 6).join(', ') || `Derpibooru ${row.id}` });
+    media.push({
+      type: isVideo ? 'video' : 'image',
+      url: fullUrl,
+      thumbnail: thumbUrl,
+      link,
+      title: tags.slice(0, 10).join(', ') || `Derpibooru ${row.id || ''}`.trim(),
+      description: [row.description?.slice(0, 160), tags.slice(0, 18).join(', ')].filter(Boolean).join(' - '),
+      width: Number(row.width || 0),
+      height: Number(row.height || 0),
+      duration: isVideo ? (row.duration ? `${Math.round(row.duration)}s` : 'Derpibooru') : undefined,
+      playback: isVideo ? 'direct' : undefined,
+      originalConfirmed: Boolean(row.representations?.full),
+      trustedContext: true
+    });
+  }
+  return { media, pageSamples };
+}
+
+function parseKitsuResults(payload = {}, query = '') {
+  const rows = Array.isArray(payload?.data) ? payload.data : [];
+  const media = [];
+  const pageSamples = [];
+  for (const row of rows) {
+    const attrs = row?.attributes || {};
+    const title = String(attrs.canonicalTitle || attrs.titles?.en || attrs.titles?.en_jp || '').trim();
+    const synopsis = String(attrs.synopsis || '').trim();
+    if (!title || (query && !matchesQuery(`${title} ${Object.values(attrs.titles || {}).join(' ')} ${synopsis}`, query))) continue;
+    const link = attrs.slug ? `https://kitsu.app/anime/${encodeURIComponent(attrs.slug)}` : '';
+    if (link) pageSamples.push({ url: link, title });
+    const posterOrig = attrs.posterImage?.original || attrs.posterImage?.large || attrs.coverImage?.original || '';
+    const posterThumb = attrs.posterImage?.small || attrs.posterImage?.medium || posterOrig;
+    if (posterOrig) {
+      media.push({
+        type: 'image',
+        url: posterOrig,
+        thumbnail: posterThumb,
+        link: link || posterOrig,
+        title,
+        description: synopsis.slice(0, 260),
+        originalConfirmed: Boolean(attrs.posterImage?.original),
+        trustedContext: true
+      });
+    }
+    if (attrs.youtubeVideoId) {
+      const ytUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(attrs.youtubeVideoId)}`;
+      media.push({
+        type: 'video',
+        url: ytUrl,
+        embedUrl: `https://www.youtube.com/embed/${encodeURIComponent(attrs.youtubeVideoId)}`,
+        thumbnail: posterThumb || `https://i.ytimg.com/vi/${encodeURIComponent(attrs.youtubeVideoId)}/hqdefault.jpg`,
+        link: link || ytUrl,
+        title: `${title} (Trailer)`,
+        duration: 'Trailer',
+        playback: 'embed',
+        trustedContext: true
+      });
+    }
+  }
+  return { media, pageSamples };
+}
+
+function parseAnilistResults(payload = {}, query = '') {
+  const page = payload?.data?.Page || {};
+  const staffRows = payload?.data?.staffPage?.staff || page.staff || [];
+  const charRows = payload?.data?.charPage?.characters || page.characters || [];
+  const entries = [
+    ...(Array.isArray(staffRows) ? staffRows.map(item => ({ ...item, _kind: 'staff' })) : []),
+    ...(Array.isArray(charRows) ? charRows.map(item => ({ ...item, _kind: 'character' })) : [])
+  ];
+  const media = [];
+  const aliases = [];
+  const accounts = [];
+  const pageSamples = [];
+  for (const item of entries) {
+    const full = String(item.name?.full || '').trim();
+    const native = String(item.name?.native || '').trim();
+    const alts = Array.isArray(item.name?.alternative) ? item.name.alternative.filter(Boolean) : [];
+    const context = `${full} ${native} ${alts.join(' ')}`;
+    if (!full || (query && !matchesQuery(context, query))) continue;
+    const link = String(item.siteUrl || '').trim();
+    if (link) {
+      accounts.push(link);
+      pageSamples.push({ url: link, title: full });
+    }
+    aliases.push({ value: full, kind: 'display_name', confidence: 93, evidence: [link].filter(Boolean) });
+    if (native && native !== full) {
+      aliases.push({ value: native, kind: 'display_name', confidence: 84, evidence: [link].filter(Boolean) });
+    }
+    const large = item.image?.large || '';
+    const medium = item.image?.medium || large;
+    if (large || medium) {
+      media.push({
+        type: 'image',
+        url: large || medium,
+        thumbnail: medium || large,
+        link: link || large,
+        title: full,
+        description: [item._kind === 'staff' ? 'AniList Staff' : 'AniList Character', native].filter(Boolean).join(' - '),
+        originalConfirmed: Boolean(large),
+        trustedContext: true
+      });
+    }
+  }
+  return { media, aliases, accounts: unique(accounts), pageSamples };
+}
+
+async function runClevelandArt(query, deps) {
+  const params = new URLSearchParams({ q: String(query || '').trim(), has_image: '1', limit: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://openaccess-api.clevelandart.org/api/artworks/?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseClevelandArtResults(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'clevelandart', deps);
+  return {
+    ...normalized,
+    status: statusFor('clevelandart-api', normalized.images, normalized.videos, {
+      note: 'API Open Access Cleveland Museum of Art',
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runVam(query, deps) {
+  const params = new URLSearchParams({ q: String(query || '').trim(), images_exist: '1', page_size: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://api.vam.ac.uk/v2/objects/search?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseVamResults(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'vam', deps);
+  return {
+    ...normalized,
+    status: statusFor('vam-api', normalized.images, normalized.videos, {
+      note: 'API publique Victoria & Albert Museum',
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runItunes(query, deps) {
+  const params = new URLSearchParams({ term: String(query || '').trim(), limit: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://itunes.apple.com/search?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+  const parsed = parseItunesResults(data, query);
+  const normalized = normalizeRaw(parsed, query, 'itunes', deps);
+  return {
+    ...normalized,
+    status: statusFor('itunes-api', normalized.images, normalized.videos, {
+      note: 'API publique Apple iTunes',
+      accounts: parsed.accounts,
+      identityAliases: parsed.aliases,
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runDeezer(query, deps) {
+  const params = new URLSearchParams({ q: String(query || '').trim(), limit: String(Math.min(deps.imageLimit, 20)) });
+  const payload = await deps.fetchText(`https://api.deezer.com/search/artist?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseDeezerArtists(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'deezer', deps);
+  return {
+    ...normalized,
+    status: statusFor('deezer-api', normalized.images, normalized.videos, {
+      note: 'API publique Deezer Artistes',
+      accounts: parsed.accounts,
+      identityAliases: parsed.aliases,
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runInaturalist(query, deps) {
+  const params = new URLSearchParams({ q: String(query || '').trim(), photos: 'true', per_page: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://api.inaturalist.org/v1/observations?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseInaturalistObservations(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'inaturalist', deps);
+  return {
+    ...normalized,
+    status: statusFor('inaturalist-api', normalized.images, normalized.videos, {
+      note: 'API communautaire publique iNaturalist',
+      accounts: parsed.accounts,
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runDerpibooru(query, options, deps) {
+  const safe = options.safe !== false;
+  const rawQuery = String(query || '').trim();
+  const q = safe ? `${rawQuery}, safe` : rawQuery;
+  const params = new URLSearchParams({ q, per_page: String(Math.min(deps.imageLimit, 25)) });
+  const payload = await deps.fetchText(`https://derpibooru.org/api/v1/json/search/images?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseDerpibooruImages(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'derpibooru', deps);
+  return {
+    ...normalized,
+    status: statusFor('derpibooru-api', normalized.images, normalized.videos, {
+      note: 'API communautaire publique Derpibooru',
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runKitsu(query, deps) {
+  const params = new URLSearchParams({ 'filter[text]': String(query || '').trim(), 'page[limit]': String(Math.min(deps.imageLimit, 15)) });
+  const payload = await deps.fetchText(`https://kitsu.io/api/edge/anime?${params}`, {
+    timeout: 12000,
+    headers: { accept: 'application/vnd.api+json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseKitsuResults(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'kitsu', deps);
+  return {
+    ...normalized,
+    status: statusFor('kitsu-api', normalized.images, normalized.videos, {
+      note: 'API publique Kitsu Anime & Media',
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
+async function runAnilist(query, deps) {
+  const gql = {
+    query: 'query ($search: String) { staffPage: Page(perPage: 10) { staff(search: $search) { id name { full native alternative } image { large medium } siteUrl } } charPage: Page(perPage: 10) { characters(search: $search) { id name { full native alternative } image { large medium } siteUrl } } }',
+    variables: { search: String(query || '').trim() }
+  };
+  const payload = await deps.postJson('https://graphql.anilist.co', gql, {
+    timeout: 12000,
+    headers: { accept: 'application/json', 'user-agent': APP_USER_AGENT }
+  });
+  const parsed = parseAnilistResults(payload, query);
+  const normalized = normalizeRaw(parsed, query, 'anilist', deps);
+  return {
+    ...normalized,
+    status: statusFor('anilist-graphql', normalized.images, normalized.videos, {
+      note: 'API GraphQL publique AniList',
+      accounts: parsed.accounts,
+      identityAliases: parsed.aliases,
+      pageSamples: parsed.pageSamples
+    })
+  };
+}
+
 async function runPublicCatalogSource(sourceId, query, options = {}, deps = {}) {
   const scoped = {
     ...deps,
@@ -994,6 +1438,14 @@ async function runPublicCatalogSource(sourceId, query, options = {}, deps = {}) 
   if (sourceId === 'civitai') return runCivitai(query, options, scoped);
   if (sourceId === 'redtube') return runRedtubeApi(query, options, scoped);
   if (sourceId === 'e621') return runE621(query, scoped);
+  if (sourceId === 'clevelandart') return runClevelandArt(query, scoped);
+  if (sourceId === 'vam') return runVam(query, scoped);
+  if (sourceId === 'itunes') return runItunes(query, scoped);
+  if (sourceId === 'deezer') return runDeezer(query, scoped);
+  if (sourceId === 'inaturalist') return runInaturalist(query, scoped);
+  if (sourceId === 'derpibooru') return runDerpibooru(query, options, scoped);
+  if (sourceId === 'kitsu') return runKitsu(query, scoped);
+  if (sourceId === 'anilist') return runAnilist(query, scoped);
   return null;
 }
 
@@ -1016,5 +1468,13 @@ module.exports = {
   parseBingVideoResults,
   parseCivitaiResults,
   parseRedtubeApiResults,
-  parseE621Posts
+  parseE621Posts,
+  parseClevelandArtResults,
+  parseVamResults,
+  parseItunesResults,
+  parseDeezerArtists,
+  parseInaturalistObservations,
+  parseDerpibooruImages,
+  parseKitsuResults,
+  parseAnilistResults
 };

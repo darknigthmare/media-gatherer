@@ -1,4 +1,4 @@
-const cheerio = require('cheerio');
+const cheerio = require('../utils/htmlQuery');
 
 const TELEGRAM_ORIGIN = 'https://t.me';
 const TELEGRAM_PUBLIC_ADAPTER = 'telegram-web-public-bounded';

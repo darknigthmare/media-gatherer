@@ -59,7 +59,15 @@ const EXTENDED_SOURCE_DEFINITIONS = [
   { id: 'civitai', label: 'Civitai Community', category: 'normal', supports: ['image', 'video', 'page'], adapter: 'civitai-api', subtype: 'community', purpose: 'media' },
   { id: 'redtube', label: 'RedTube', category: 'nsfw', nsfw: true, supports: ['video'], adapter: 'redtube-api', subtype: 'platform', purpose: 'media' },
   { id: 'e621', label: 'e621 Community', category: 'nsfw', nsfw: true, supports: ['image', 'video', 'page'], adapter: 'e621-api', subtype: 'illustration', purpose: 'media' },
-  { id: 'porntrex', label: 'PornTrex', category: 'nsfw', nsfw: true, supports: ['video'], adapter: 'source-crawl', subtype: 'platform', purpose: 'media' }
+  { id: 'porntrex', label: 'PornTrex', category: 'nsfw', nsfw: true, supports: ['video'], adapter: 'source-crawl', subtype: 'platform', purpose: 'media' },
+  { id: 'clevelandart', label: 'Cleveland Museum of Art', category: 'normal', supports: ['image', 'page'], adapter: 'clevelandart-api', subtype: 'archive', purpose: 'media' },
+  { id: 'vam', label: 'Victoria & Albert Museum', category: 'normal', supports: ['image', 'page'], adapter: 'vam-api', subtype: 'archive', purpose: 'media' },
+  { id: 'itunes', label: 'Apple iTunes Public', category: 'identity', supports: ['image', 'video', 'page'], adapter: 'itunes-api', subtype: 'metadata', purpose: 'identity' },
+  { id: 'deezer', label: 'Deezer Public', category: 'identity', supports: ['image', 'page'], adapter: 'deezer-api', subtype: 'metadata', purpose: 'identity' },
+  { id: 'inaturalist', label: 'iNaturalist Community', category: 'normal', supports: ['image', 'page'], adapter: 'inaturalist-api', subtype: 'community', purpose: 'media' },
+  { id: 'derpibooru', label: 'Derpibooru Community', category: 'normal', supports: ['image', 'video', 'page'], adapter: 'derpibooru-api', subtype: 'illustration', purpose: 'media' },
+  { id: 'kitsu', label: 'Kitsu Anime & Media', category: 'normal', supports: ['image', 'video', 'page'], adapter: 'kitsu-api', subtype: 'community', purpose: 'media' },
+  { id: 'anilist', label: 'AniList Public', category: 'identity', supports: ['image', 'page'], adapter: 'anilist-graphql', subtype: 'metadata', purpose: 'identity' }
 ];
 
 const EXTENDED_SOURCE_ADAPTERS = {

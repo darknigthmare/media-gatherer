@@ -29,7 +29,15 @@ const EXACT_CANARIES = Object.freeze({
   civitai: { query: 'cyberpunk', inputType: 'keyword', expected: 'public_media' },
   redtube: { query: 'mia khalifa', inputType: 'keyword', expected: 'public_media' },
   e621: { query: 'landscape', inputType: 'tag', expected: 'public_media' },
-  porntrex: { query: 'mia khalifa', inputType: 'keyword', expected: 'public_media' }
+  porntrex: { query: 'mia khalifa', inputType: 'keyword', expected: 'public_media' },
+  clevelandart: { query: 'monet', inputType: 'keyword', expected: 'public_media' },
+  vam: { query: 'portrait', inputType: 'keyword', expected: 'public_media' },
+  itunes: { query: 'David Bowie', inputType: 'display_name', expected: 'identity_metadata' },
+  deezer: { query: 'David Bowie', inputType: 'display_name', expected: 'identity_metadata' },
+  inaturalist: { query: 'fox', inputType: 'keyword', expected: 'public_media' },
+  derpibooru: { query: 'landscape', inputType: 'tag', expected: 'public_media' },
+  kitsu: { query: 'naruto', inputType: 'keyword', expected: 'public_media' },
+  anilist: { query: 'Miyazaki', inputType: 'display_name', expected: 'identity_metadata' }
 });
 
 function defaultCanary(source = {}) {
