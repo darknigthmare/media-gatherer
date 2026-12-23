@@ -7,9 +7,9 @@ MediaGatherer est une application locale Node.js/Express de recherche et de clas
 - **Connexions API** : moteurs, plateformes sociales, archives et bases d'identite, avec test reel des identifiants personnels.
 - **Recherche inversee** : ouverture des moteurs inverses depuis une image choisie.
 
-Le registre contient 112 sources : 29 normales, 15 sociales, 11 d'identite et 57 NSFW publiques. Il ne contourne ni connexion, ni compte prive, ni paywall.
+Le registre contient 122 sources : 36 normales, 15 sociales, 14 d'identite et 57 NSFW publiques. Il ne contourne ni connexion, ni compte prive, ni paywall.
 
-La version 1.8.0 ajoute un plan Person Finder specialise par source, une couverture reelle par alias/username/compte, un canari public pour chacune des 97 sources, une surveillance hebdomadaire des contrats, quatre etats honnetes de qualite media et une veille automatique locale avec diff. Le registre, le planificateur, l'execution Person Finder, la qualite et les veilles sont maintenant des modules distincts du serveur. Le moteur Google Programmable Search `155c4d451e53743c2` reste le CX public par defaut et requiert une cle `GOOGLE_API_KEY` personnelle.
+La version 1.9.0 etend le catalogue a 122 sources publiques verifiees (dont Cleveland Museum of Art, Victoria & Albert Museum, Apple iTunes Public, Deezer Public, iNaturalist, Derpibooru, Kitsu, AniList, GBIF et Spaceflight News) avec failover multi-instances SearXNG, remplace `cheerio` par `node-html-parser` (0 vulnerabilite `npm audit`), corrige et enrichit la repartition des sources (multi-selection `Ctrl+Clic`, tiroirs preserves, recherche rapide), ajoute l'explorateur Wayback par domaine/annee, la deduplication visuelle inter-sources (pHash + `alsoFoundOn`), la recherche inversee locale par glisser-deposer (dHash + EXIF), le dossier Person Finder HTML/PDF autonome, le telechargement ZIP parallele (x4 + `manifest.json`), un micro-cache/backoff anti-429 avec endpoint `/api/sources/health` et des tests E2E navigateur Chrome headless en CI. Le moteur Google Programmable Search `155c4d451e53743c2` reste le CX public par defaut et requiert une cle `GOOGLE_API_KEY` personnelle.
 
 ## Demarrage local
 
@@ -26,7 +26,8 @@ Ouvrir ensuite [http://localhost:3000](http://localhost:3000).
 
 ```powershell
 npm run qa
-npm audit --omit=dev
+npm run test:e2e:browser
+npm audit
 npm run audit:source-contracts
 npm run audit:sources -- --base http://127.0.0.1:3000
 ```
