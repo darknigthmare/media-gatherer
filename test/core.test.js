@@ -1032,13 +1032,19 @@ test('garde les contrats DOM et le registre de sources synchronises', async () =
   const duplicateIds = htmlIds.filter((id, index) => htmlIds.indexOf(id) !== index);
   assert.deepEqual(duplicateIds, []);
 
-  const requiredIds = [...client.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map(match => match[1]);
+  const explorer = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'explorer.js'), 'utf8');
+  const requiredIds = [
+    ...client.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g),
+    ...explorer.matchAll(/byId\(['"]([^'"]+)['"]\)/g)
+  ].map(match => match[1]);
   const missingIds = [...new Set(requiredIds)].filter(id => !htmlIds.includes(id));
   assert.deepEqual(missingIds, []);
 
   const sourcePayload = await fetch(`${baseUrl}/api/sources`).then(response => response.json());
   const sourceIds = sourcePayload.sources.map(source => source.id);
   const addedSources = [
+    'artic', 'wellcome', 'finna', 'museumsvictoria', 'jikan', 'cheapshark', 'freetogame', 'pokemontcg', 'disney',
+    'gallica', 'gutendex', 'openfoodfacts',
     'commoncrawl', 'searxng', 'lemmy', 'github', 'odysee', 'musicbrainz', 'gdelt', 'podcastindex', 'coomer',
     'fanvue', 'chaturbate', 'stripchat', 'camsoda', 'livejasmin', 'indexxx', 'boobpedia', 'gelbooru', 'danbooru',
     'pixelfed', 'pexels', 'giphy',
@@ -1046,7 +1052,7 @@ test('garde les contrats DOM et le registre de sources synchronises', async () =
     'yandex', 'bingvideos', 'civitai', 'redtube', 'e621', 'porntrex',
     'clevelandart', 'vam', 'itunes', 'deezer', 'inaturalist', 'derpibooru', 'kitsu', 'anilist', 'gbif', 'spaceflightnews'
   ];
-  assert.equal(sourceIds.length, 122);
+  assert.equal(sourceIds.length, 206);
   assert.ok(['openverse', 'snapchat', 'threads', ...addedSources].every(sourceId => sourceIds.includes(sourceId)));
   assert.match(client, /fetch\(`\$\{API_BASE\}\/api\/sources`\)/);
   assert.match(client, /createSourceChip\(source\)/);
@@ -1423,5 +1429,5 @@ test('dedupe perceptuelle conserve la meilleure qualite, fusionne alsoFoundOn, g
 
   const healthRes = await fetch(`${baseUrl}/api/sources/health`).then(r => r.json());
   assert.equal(healthRes.ok, true);
-  assert.equal(healthRes.count, 122);
+  assert.equal(healthRes.count, 206);
 });

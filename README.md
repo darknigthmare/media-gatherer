@@ -1,22 +1,60 @@
 # MediaGatherer
 
-MediaGatherer est une application locale Node.js/Express de recherche et de classement de medias publics. L'interface regroupe deux applications principales et deux outils :
+MediaGatherer est une application locale Node.js/Express pour rechercher, trier et enregistrer des médias publics. L’interface en français s’adapte aux ordinateurs et aux téléphones.
 
-- **Media Finder** : photos, videos, moteurs, reseaux publics, archives et recherche batch.
-- **Person Finder** : profils publics ou consentis, alias, comptes, galerie, validation, timeline et exclusions.
-- **Connexions API** : moteurs, plateformes sociales, archives et bases d'identite, avec test reel des identifiants personnels.
-- **Recherche inversee** : ouverture des moteurs inverses depuis une image choisie.
+- **Explorer** permet de choisir les sources, le type de média et les filtres. Les réponses arrivent progressivement. Le journal et les diagnostics indiquent les erreurs par source.
+- **Person Finder** regroupe les profils publics ou consentis, les alias, les comptes, les preuves, la chronologie, le graphe et les rapports.
+- **Recherche inversée** compare une image aux résultats et favoris qui disposent d’une empreinte visuelle. L’analyse d’un fichier reste dans le navigateur. La recherche Web utilise une URL publique transmise au moteur choisi.
+- **Recherche par lots** gère une file de 20 requêtes avec pause, reprise et annulation.
+- **Favoris**, **Historique** et **Veilles** permettent de conserver des médias, de relancer des recherches et de surveiller les nouveautés. Les vérifications automatiques nécessitent une connexion et un onglet visible.
+- **Connexions API** permet de renseigner et tester des identifiants personnels pour les services qui en demandent.
 
-Le registre contient 122 sources : 36 normales, 15 sociales, 14 d'identite et 57 NSFW publiques. Il ne contourne ni connexion, ni compte prive, ni paywall.
+Le catalogue compte 206 entrées. Il regroupe 134 sources directes (48 généralistes, 15 sociales, 14 consacrées à l’identité et 57 réservées aux adultes) et 72 fonds spécialisés. SafeSearch est actif par défaut. Les sources réservées aux adultes exigent une confirmation de majorité. L’application ne contourne ni authentification, ni accès privé, ni abonnement.
 
-La version 1.9.0 etend le catalogue a 122 sources publiques verifiees (dont Cleveland Museum of Art, Victoria & Albert Museum, Apple iTunes Public, Deezer Public, iNaturalist, Derpibooru, Kitsu, AniList, GBIF et Spaceflight News) avec failover multi-instances SearXNG, remplace `cheerio` par `node-html-parser` (0 vulnerabilite `npm audit`), corrige et enrichit la repartition des sources (multi-selection `Ctrl+Clic`, tiroirs preserves, recherche rapide), ajoute l'explorateur Wayback par domaine/annee, la deduplication visuelle inter-sources (pHash + `alsoFoundOn`), la recherche inversee locale par glisser-deposer (dHash + EXIF), le dossier Person Finder HTML/PDF autonome, le telechargement ZIP parallele (x4 + `manifest.json`), un micro-cache/backoff anti-429 avec endpoint `/api/sources/health` et des tests E2E navigateur Chrome headless en CI. Le moteur Google Programmable Search `155c4d451e53743c2` reste le CX public par defaut et requiert une cle `GOOGLE_API_KEY` personnelle.
+La galerie **À découvrir** contient 12 images générées par IA livrées avec l’application. Les correspondances locales apparaissent séparément, sans modifier les compteurs Web. Les sources distantes dépendent de l’accès réseau, des quotas et, selon le service, de la présence d’une clé API.
 
-## Demarrage local
+Dans la visionneuse, utilisez les flèches pour naviguer et Échap pour fermer. La touche `/` place le curseur dans la recherche et `?` ouvre l’aide. Sur téléphone, le bouton **Actions** regroupe les téléchargements, les exports et l’actualisation.
 
-Prerequis : Node.js 24 recommande.
+## Rechercher par description
+
+Saisissez quelques mots pour afficher dix suggestions locales. Parcourez-les avec ↑ et ↓, validez avec Entrée ou fermez avec Échap. Les requêtes récentes ne sont suggérées que si elles ont été enregistrées avec SafeSearch actif et sans confirmation adulte.
+
+Activez **Recherche IA** et essayez « Je cherche des photos de montagnes dans la brume ». Un vocabulaire français et anglais extrait les termes destinés aux fournisseurs. Le mode strict conserve la requête exacte. Le modèle neuronal Ternlight Mini calcule sur votre appareil la proximité entre la description et les métadonnées des résultats. Il compare les textes, sans analyser les pixels. Le choix d’un tri explicite prend le dessus. Le premier usage télécharge environ 7,6 Mo depuis le serveur de l’application. Le modèle est optimisé pour l’anglais, les descriptions atypiques ou peu renseignées peuvent être moins bien classées.
+
+**Doublons visuels** compare les images disponibles et regroupe les photos proches, même recadrées ou recompressées. Examinez les variantes avant de sélectionner la meilleure. Vous pouvez réafficher tous les originaux reçus. Les groupes sont indicatifs et une image inaccessible peut échapper à la comparaison. L’analyse démarre par 240 photos.
+
+## Classer et télécharger
+
+Dans **Collections**, classez vos favoris par dossiers et étiquettes. Créez des dossiers automatiques en définissant une règle. Exportez votre classement avant de changer de navigateur. Les dossiers, les règles et les étiquettes sont propres à ce navigateur.
+
+Dans **Téléchargements**, sélectionnez des photos de la galerie ou des favoris. Depuis les résultats, utilisez **Ajouter à la file**. Les transferts peuvent être suspendus puis repris. La reprise au même octet nécessite une source compatible avec les requêtes HTTP Range et un validateur de version. Les autres fichiers reprennent au début. Le proxy accepte 32 Mio par média au maximum, le fournisseur et la plateforme d’hébergement peuvent imposer des limites inférieures. Les transferts utilisent IndexedDB, dans la limite de l’espace du navigateur.
+
+**Apparence et appli** propose les modes clair, sombre ou système et quatre couleurs. Sur HTTPS ou localhost, installez l’application depuis un navigateur compatible. Après la première visite, la galerie et les ressources statiques sont disponibles hors connexion. Le modèle local est conservé après sa première utilisation. Le service worker ignore les appels API et les images distantes. Pour une nouvelle livraison, incrémentez la version du cache SHELL dans `public/sw.js`, et celle de MODEL si le moteur change.
+
+## Choisir et tester les sources
+
+Dans **Sources**, utilisez **Nouveautés** pour afficher les 12 nouvelles sources directes et les 72 fonds. Le filtre **Fonds spécialisés** limite la vue à 28 collections de la Library of Congress, 15 d’Internet Archive, 11 centres de la NASA et 18 dépôts de fichiers locaux de Wikipédia. Ces fonds utilisent quatre services communs, avec des filtres propres à chaque collection. Les ensembles du menu **Par thème** remplacent la sélection courante. Vous pouvez ajuster les cases, puis cocher **Mémoriser hors 18+** pour conserver vos choix sur cet appareil.
+
+| Domaine | Nouvelles sources |
+| --- | --- |
+| Arts, photographie et patrimoine | Gallica (BnF), Art Institute of Chicago, Wellcome Collection, Finna, Museums Victoria |
+| Livres et produits | Project Gutenberg via Gutendex, Open Food Facts |
+| Jeux et animation | Jikan, CheapShark, FreeToGame, Pokémon TCG, Disney API |
+
+Les nouvelles sources utilisent des API publiques sans clé obligatoire. Leur disponibilité peut varier selon le réseau, les quotas et les règles de chaque fournisseur. Dans **Tester une source**, choisissez le service et lancez la requête indiquée. Une réponse vide est distinguée d’une erreur réseau. Le bouton **Réessayer** relance uniquement les sources en échec ou interrompues, avec les paramètres de la recherche affichée.
+
+Dans **Fiabilité des sources**, les tests portent sur les entrées visibles et configurées. Pour limiter le nombre de requêtes, choisissez d’abord un thème ou un filtre. Le taux de réponse inclut les recherches vides. Le taux de médias mesure les essais ayant rendu au moins un média. Les essais ignorés et les configurations manquantes sont exclus. Un test individuel et une recherche alimentent tous les deux les statistiques de votre espace. Export CSV disponible.
+
+Les résultats se trient par pertinence, résolution, titre ou source. Le ZIP contient les photos filtrées et un manifeste. Pour exporter les métadonnées des photos et vidéos, choisissez JSON, CSV ou Markdown. Un lien public ne constitue pas une autorisation de réutilisation.
+
+Sur Vercel, sans stockage durable, les données du serveur peuvent disparaître. Le navigateur conserve l’historique, les lots et une copie des veilles. Si une veille disparaît du serveur, utilisez **Restaurer**. Pour un lot interrompu, la reprise concerne les requêtes restantes. Le verrou contre les traitements simultanés est local à chaque processus serveur.
+
+## Démarrage local
+
+Node.js 24 est recommandé.
 
 ```powershell
-npm install
+npm ci
 npm start
 ```
 
@@ -27,12 +65,13 @@ Ouvrir ensuite [http://localhost:3000](http://localhost:3000).
 ```powershell
 npm run qa
 npm run test:e2e:browser
+npm run test:duplicates
 npm audit
 npm run audit:source-contracts
 npm run audit:sources -- --base http://127.0.0.1:3000
 ```
 
-Pour une requete adulte sur les moteurs generaux, utiliser aussi `--unsafe --query <terme>` afin de reproduire le mode NSFW de l'application.
+L’audit utilise par défaut les sources accessibles avec SafeSearch. Les tests réservés aux adultes nécessitent une confirmation explicite de majorité.
 
 `npm run qa` verifie la syntaxe du serveur et du frontend, puis execute les tests Node des contrats API/DOM, des icones, de la pertinence, des alias, du dedoublonnage, des exports et de la protection SSRF.
 

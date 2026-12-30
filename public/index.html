@@ -3,57 +3,95 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <meta name="theme-color" content="#fafafa">
+  <script src="js/appearance.js"></script>
   <title>MediaGatherer - Recherche de médias publics</title>
   <script src="vendor/lucide.min.js" defer></script>
   <script src="vendor/jszip.min.js" defer></script>
   <script src="vendor/FileSaver.min.js" defer></script>
-  <!-- Stylesheets -->
-  <link rel="stylesheet" href="css/style.css?v=20260726-complete-audit-1">
+  <link rel="icon" href="mark.svg">
+  <link rel="preload" as="font" href="vendor/inter.woff2" crossorigin>
+  <link rel="preload" as="image" href="gallery/dolomites.webp">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/explorer.css">
+  <link rel="stylesheet" href="css/profiles.css">
+  <link rel="stylesheet" href="css/tools.css">
+  <link rel="stylesheet" href="css/workflows.css">
+  <link rel="stylesheet" href="css/library.css">
+  <link rel="stylesheet" href="css/duplicates.css">
+  <link rel="stylesheet" href="css/studio.css">
 </head>
-<body>
-  
-  <div class="app-container">
-    
-    <!-- HEADER -->
-    <header class="app-header">
-      <div class="logo-area">
-        <i data-lucide="wind" class="logo-icon"></i>
-        <h1>Media<span>Gatherer</span></h1>
-      </div>
+<body data-view="search">
+  <header class="mobile-top">
+    <button id="open-nav" aria-label="Ouvrir le menu" aria-controls="sidebar" aria-expanded="false"><i data-lucide="menu"></i></button>
+    <a class="brand" href="#search"><img src="mark.svg" alt="">MediaGatherer</a>
+    <button data-go="favorites" aria-label="Mes favoris"><i data-lucide="heart"></i></button>
+  </header>
+  <div id="nav-backdrop"></div>
+  <aside class="sidebar" id="sidebar" aria-label="Menu">
+    <a class="brand" href="#search"><img src="mark.svg" alt="">MediaGatherer</a>
+    <button id="close-nav" aria-label="Fermer le menu"><i data-lucide="x"></i></button>
+    <nav class="app-tabs" role="tablist" aria-label="Navigation principale" aria-orientation="vertical">
+      <span class="nav-caption">Recherche</span>
+      <button class="app-tab" id="tab-search" role="tab" data-tab="search" aria-controls="media-search-view"><i data-lucide="compass"></i>Explorer</button>
+      <button class="app-tab" id="tab-persons" role="tab" data-tab="persons" aria-controls="person-section"><i data-lucide="user-search"></i>Person Finder</button>
+      <button class="app-tab" id="tab-reverse" role="tab" data-tab="reverse" aria-controls="reverse-section"><i data-lucide="scan-search"></i>Recherche inversée</button>
+      <button class="app-tab" id="tab-batch" role="tab" data-tab="batch" aria-controls="batch-view"><i data-lucide="layers"></i>Recherche par lots</button>
+      <span class="nav-caption">Bibliothèque</span>
+      <button class="app-tab" id="tab-favorites" role="tab" data-tab="favorites" aria-controls="gallery-results"><i data-lucide="heart"></i>Favoris<span class="nav-count" id="favorite-count">0</span></button>
+      <button class="app-tab" id="tab-collections" role="tab" data-tab="collections" aria-controls="collections-view"><i data-lucide="folders"></i>Collections</button>
+      <button class="app-tab" id="tab-downloads" role="tab" data-tab="downloads" aria-controls="downloads-view"><i data-lucide="download"></i>Téléchargements</button>
+      <button class="app-tab" id="tab-history" role="tab" data-tab="history" aria-controls="history-view"><i data-lucide="history"></i>Historique</button>
+      <button class="app-tab" id="tab-monitors" role="tab" data-tab="monitors" aria-controls="monitors-view"><i data-lucide="radar"></i>Veilles</button>
+      <span class="nav-caption">Configuration</span>
+      <button class="app-tab" id="tab-connections" role="tab" data-tab="connections" aria-controls="connections-section"><i data-lucide="plug"></i>Connexions API</button>
+    </nav>
+    <button class="nav-link" data-panel="sources"><i data-lucide="database"></i>Sources<span class="nav-count" data-total>…</span></button>
+    <button class="nav-link" data-panel="appearance"><i data-lucide="palette"></i>Apparence et appli</button>
+    <div class="rail-bottom">
+      <button class="nav-link" data-panel="help"><i data-lucide="circle-help"></i>Aide et raccourcis</button>
       <div class="runtime-status" id="runtime-status" role="status" aria-live="polite">
         <span class="runtime-status-dot" aria-hidden="true"></span>
-        <span>Vérification du stockage...</span>
+        <span>Vérification du stockage…</span>
       </div>
-    </header>
+    </div>
+  </aside>
 
-    <nav class="app-tabs" role="tablist" aria-label="Navigation principale">
-      <button class="app-tab app-tab-primary active" id="tab-search" role="tab" data-tab="search" aria-selected="true" aria-controls="media-search-view" tabindex="0">
-        <i data-lucide="search"></i>
-        <span>Media Finder</span>
-      </button>
-      <button class="app-tab app-tab-primary" id="tab-persons" role="tab" data-tab="persons" aria-selected="false" aria-controls="person-section" tabindex="-1">
-        <i data-lucide="user-search"></i>
-        <span>Person Finder</span>
-      </button>
-      <button class="app-tab app-tab-tool" id="tab-connections" role="tab" data-tab="connections" aria-selected="false" aria-controls="connections-section" tabindex="-1">
-        <i data-lucide="key-round"></i>
-        <span>Connexions API</span>
-      </button>
-      <button class="app-tab app-tab-tool" id="tab-reverse" role="tab" data-tab="reverse" aria-selected="false" aria-controls="reverse-section" tabindex="-1">
-        <i data-lucide="scan-search"></i>
-        <span>Recherche inversée</span>
-      </button>
-    </nav>
-
+  <main class="app-container">
+    <section class="hidden app-view" data-app-view="collections" id="collections-view" role="tabpanel" aria-labelledby="tab-collections"></section>
+    <section class="hidden app-view" data-app-view="downloads" id="downloads-view" role="tabpanel" aria-labelledby="tab-downloads"></section>
+    <dialog class="sheet" id="appearance-panel" aria-labelledby="appearance-heading">
+      <header><h2 id="appearance-heading">Apparence et application</h2><button data-close aria-label="Fermer"><i data-lucide="x"></i></button></header>
+      <div class="sheet-content settings">
+        <fieldset><legend>Thème</legend><div class="mode-picks">
+          <label><input type="radio" name="theme" value="light"><i data-lucide="sun"></i>Clair</label>
+          <label><input type="radio" name="theme" value="dark"><i data-lucide="moon"></i>Sombre</label>
+          <label><input type="radio" name="theme" value="system"><i data-lucide="monitor"></i>Système</label>
+        </div></fieldset>
+        <fieldset><legend>Couleur principale</legend><div class="accent-picks">
+          <label><input type="radio" name="accent" value="orange"><span>Corail</span></label>
+          <label><input type="radio" name="accent" value="indigo"><span>Indigo</span></label>
+          <label><input type="radio" name="accent" value="jade"><span>Jade</span></label>
+          <label><input type="radio" name="accent" value="rose"><span>Rose</span></label>
+        </div></fieldset>
+        <h3>Installer MediaGatherer</h3>
+        <p id="install-info">Dans le menu du navigateur, choisissez « Installer » ou « Ajouter à l’écran d’accueil ». Sur iPhone et iPad, utilisez le menu Partager dans Safari.</p>
+        <button type="button" class="btn btn-primary" id="install-app" hidden><i data-lucide="download"></i>Installer l’application</button>
+        <p id="offline-info" role="status"></p>
+        <button type="button" class="btn btn-secondary" id="update-app" hidden>Actualiser la version</button>
+      </div>
+    </dialog>
+    <div id="offline-bar" role="status" hidden>Hors connexion · Galerie locale et favoris disponibles. La recherche en ligne reprendra à votre retour.</div>
     <section class="connections-section hidden app-view" id="connections-section" data-app-view="connections" role="tabpanel" aria-labelledby="tab-connections">
-      <div class="dashboard-header">
-        <i data-lucide="key-round" class="dashboard-icon"></i>
-        <h3>Connexions API</h3>
-      </div>
-      <p class="connections-note">Les identifiants personnels restent uniquement en mémoire dans l'instance active. Chaque fournisseur indique les champs requis et teste son API ou son instance publique. Aucun compte partagé, accès privé ou contournement de connexion n'est utilisé.</p>
+      <header class="tool-heading">
+        <h2>Connexions API</h2>
+        <p>Associez vos comptes pour élargir vos recherches. Le serveur garde vos identifiants en mémoire pendant deux heures, uniquement pour votre session.</p>
+      </header>
       <form class="write-session-control" id="write-session-form" aria-busy="false">
         <div class="write-session-status" aria-label="État des écritures">
-          <strong>Écritures</strong>
+          <strong><i data-lucide="shield-check"></i> Accès en écriture</strong>
           <span class="connection-state idle" id="write-session-configured">État inconnu</span>
           <span class="connection-state idle" id="write-session-state">État inconnu</span>
         </div>
@@ -73,137 +111,198 @@
         </div>
         <div class="connection-message write-session-message" id="write-session-message" role="status" aria-live="polite"></div>
       </form>
+      <div class="provider-toolbar">
+        <label class="tool-input">
+          <i data-lucide="search"></i>
+          <span class="sr-only">Rechercher un fournisseur</span>
+          <input type="search" id="provider-search" placeholder="Rechercher un fournisseur…" autocomplete="off">
+        </label>
+        <label>
+          <span class="sr-only">État de la connexion</span>
+          <select id="provider-filter">
+            <option value="all">Tous les états</option>
+            <option value="configured">Configurés</option>
+            <option value="idle">À configurer</option>
+            <option value="unavailable">Indisponibles</option>
+          </select>
+        </label>
+        <span id="provider-count" role="status"></span>
+      </div>
       <div class="connections-grid" id="connections-grid"></div>
+      <div id="providers-empty" class="tool-empty hidden">
+        <i data-lucide="search-x"></i>
+        <strong>Aucun fournisseur ne correspond à ces critères.</strong>
+        <button id="provider-reset" type="button" class="btn btn-secondary">Réinitialiser les filtres</button>
+      </div>
     </section>
 
     <section class="reverse-section hidden app-view" id="reverse-section" data-app-view="reverse" role="tabpanel" aria-labelledby="tab-reverse">
-      <div class="dashboard-header">
-        <i data-lucide="scan-search" class="dashboard-icon"></i>
-        <h3>Recherche inversée</h3>
-      </div>
-      <div class="reverse-tool">
-        <label class="sr-only" for="reverse-image-url">URL de l'image</label>
-        <input type="url" id="reverse-image-url" placeholder="URL publique de l'image à rechercher...">
-        <button id="btn-reverse-google" class="btn btn-primary" type="button"><i data-lucide="search"></i><span>Google Lens</span></button>
-        <button id="btn-reverse-bing" class="btn btn-secondary" type="button"><i data-lucide="search"></i><span>Bing Visual</span></button>
-        <button id="btn-reverse-yandex" class="btn btn-secondary" type="button"><i data-lucide="search"></i><span>Yandex</span></button>
-        <button id="btn-reverse-tineye" class="btn btn-secondary" type="button"><i data-lucide="search"></i><span>TinEye</span></button>
-      </div>
-      <div class="reverse-local-box">
-        <div class="reverse-drop-zone" id="reverse-drop-zone" tabindex="0" role="button" aria-label="Déposer ou sélectionner une image locale pour analyse">
-          <input type="file" id="reverse-file-input" accept="image/*" class="sr-only">
-          <label class="sr-only" for="reverse-file-input">Analyser une image locale</label>
-          <i data-lucide="upload"></i>
-          <span>Glissez une image locale ici ou cliquez pour calculer son empreinte pHash/dHash, lire ses métadonnées (EXIF/dimensions) et chercher des doublons locaux</span>
-        </div>
-        <div class="reverse-local-result hidden" id="reverse-local-result">
-          <img id="reverse-local-preview" class="reverse-local-preview" alt="Aperçu image locale analysée">
-          <div class="reverse-local-details">
-            <div id="reverse-local-meta" class="reverse-local-meta"></div>
-            <div id="reverse-local-matches" class="reverse-local-matches"></div>
+      <header class="tool-heading">
+        <h2>Recherche inversée</h2>
+        <p>Repérez les doublons parmi vos résultats et favoris, ou retrouvez l’origine d’une image sur le Web.</p>
+      </header>
+      <div class="reverse-layout">
+        <section class="reverse-panel">
+          <h3><i data-lucide="scan-search"></i> Analyser une image</h3>
+          <p>Comparez les images et consultez les métadonnées du fichier directement dans votre navigateur.</p>
+          <input type="file" id="reverse-file-input" accept="image/*" class="hidden" aria-label="Sélectionner une image locale">
+          <button type="button" class="reverse-drop-zone" id="reverse-drop-zone">
+            <span class="upload-mark"><i data-lucide="image-plus"></i></span>
+            <strong>Glissez ou collez une image ici</strong>
+            <span class="browse-image"><i data-lucide="folder-open"></i> Choisir un fichier</span>
+          </button>
+          <div id="reverse-local-status" class="tool-feedback" role="status"></div>
+          <small><i data-lucide="lock-keyhole"></i> Votre fichier reste sur cet appareil.</small>
+        </section>
+        <section class="reverse-panel">
+          <h3><i data-lucide="globe"></i> Rechercher sur le Web</h3>
+          <p>Collez l’adresse publique d’une image, puis choisissez le moteur qui recevra son lien.</p>
+          <label class="tool-input">
+            <i data-lucide="link"></i>
+            <span class="sr-only">URL publique de l’image</span>
+            <input type="url" id="reverse-image-url" placeholder="https://exemple.fr/image.jpg" spellcheck="false" aria-describedby="reverse-url-status">
+          </label>
+          <div id="reverse-url-status" class="tool-feedback" role="alert"></div>
+          <div class="reverse-engines">
+            <button id="btn-reverse-google" type="button"><i data-lucide="scan-line"></i>Google Lens<i data-lucide="arrow-up-right"></i></button>
+            <button id="btn-reverse-bing" type="button"><i data-lucide="image"></i>Bing Visual<i data-lucide="arrow-up-right"></i></button>
+            <button id="btn-reverse-yandex" type="button"><i data-lucide="search"></i>Yandex<i data-lucide="arrow-up-right"></i></button>
+            <button id="btn-reverse-tineye" type="button"><i data-lucide="eye"></i>TinEye<i data-lucide="arrow-up-right"></i></button>
           </div>
-        </div>
+          <small><i data-lucide="external-link"></i> Les résultats s’ouvrent dans un nouvel onglet.</small>
+        </section>
       </div>
+      <section class="reverse-local-result hidden" id="reverse-local-result" aria-label="Analyse de l’image locale">
+        <img id="reverse-local-preview" class="reverse-local-preview" alt="Aperçu de l’image analysée">
+        <div class="reverse-local-details">
+          <div class="reverse-detail-header">
+            <h3 id="reverse-local-name"></h3>
+            <button type="button" class="btn btn-secondary btn-small" id="reverse-local-clear"><i data-lucide="x"></i> Retirer</button>
+          </div>
+          <dl id="reverse-local-meta" class="reverse-local-meta"></dl>
+          <h4>Images similaires</h4>
+          <div id="reverse-local-matches" class="reverse-local-matches"></div>
+        </div>
+      </section>
     </section>
 
     <section class="person-section hidden app-view" id="person-section" data-app-view="persons" role="tabpanel" aria-labelledby="tab-persons">
-      <div class="dashboard-header">
-        <i data-lucide="user-search" class="dashboard-icon"></i>
-        <h3>Person Finder</h3>
+      <div class="person-heading">
+        <div>
+          <h2>Person Finder</h2>
+          <p>Regroupez les profils publics, leurs alias et les médias associés.</p>
+        </div>
+        <button id="btn-person-new" class="btn btn-primary hidden" type="button"><i data-lucide="plus"></i>Nouveau profil</button>
       </div>
-      <div class="person-guard">
-        <i data-lucide="shield-check"></i>
-        <span>Recherche limitee aux contenus publics ou fournis avec consentement. Pas de contournement de comptes prives, pas d'adresse, telephone ou localisation temps reel.</span>
-      </div>
+      <p id="person-notice" role="status" aria-live="polite"></p>
 
       <div class="person-layout">
-        <form id="person-form" class="person-panel person-form">
-          <h4 id="person-form-title">Nouvelle fiche personne</h4>
-          <label>Nom / pseudo principal
-            <input type="text" id="person-name" placeholder="Nom public, pseudo ou createur..." required>
-          </label>
-          <label>Type
-            <select id="person-type">
-              <option value="creator">Createur / creatrice</option>
-              <option value="public_figure">Personnalite publique</option>
-              <option value="artist">Artiste</option>
-              <option value="journalist">Journaliste</option>
-              <option value="athlete">Sportif</option>
-              <option value="consented_person">Personne consentie</option>
-              <option value="unknown_public">Profil public a verifier</option>
-            </select>
-          </label>
-          <label>Année de naissance déclarée
-            <input type="number" id="person-birth-year" min="1900" max="2100" placeholder="Optionnel">
-          </label>
-          <label>Alias / anciens pseudos
-            <textarea id="person-aliases" rows="3" placeholder="Un par ligne"></textarea>
-          </label>
-          <label>Usernames
-            <textarea id="person-usernames" rows="3" placeholder="@pseudo, pseudo_site..."></textarea>
-          </label>
-          <label>Comptes publics connus
-            <textarea id="person-accounts" rows="3" placeholder="https://site.com/profil"></textarea>
-          </label>
-          <label>Mots-cles positifs
-            <textarea id="person-positive" rows="2" placeholder="metier, plateforme, projet..."></textarea>
-          </label>
-          <label>Mots a exclure
-            <textarea id="person-exclude" rows="2" placeholder="homonymes, villes, faux positifs..."></textarea>
-          </label>
-          <label>Notes
-            <textarea id="person-notes" rows="3"></textarea>
-          </label>
-          <div class="person-checks">
-            <label><input type="checkbox" id="person-public-only" checked required> Public only obligatoire</label>
-            <label><input type="checkbox" id="person-safe-mode" checked required> Safe mode obligatoire</label>
-            <label><input type="checkbox" id="person-adult-confirmed"> Identité adulte confirmée</label>
-          </div>
-          <div class="person-form-actions">
-            <button type="submit" id="btn-person-save" class="btn btn-primary"><i data-lucide="save"></i><span>Créer le profil</span></button>
-            <button type="button" id="btn-person-cancel-edit" class="btn btn-secondary hidden"><i data-lucide="x"></i><span>Annuler l'édition</span></button>
-          </div>
-        </form>
-
-        <div class="person-panel">
+        <div class="person-panel person-directory">
           <div class="person-panel-header">
-            <h4>Profils</h4>
-            <button id="btn-person-refresh" class="btn btn-secondary btn-small" type="button"><i data-lucide="refresh-cw"></i><span>Refresh</span></button>
+            <h3>Mes profils <span id="person-count">0</span></h3>
+            <button id="btn-person-refresh" class="icon-btn" type="button" title="Actualiser les profils" aria-label="Actualiser les profils"><i data-lucide="refresh-cw"></i></button>
           </div>
+          <label class="person-filter hidden"><i data-lucide="search"></i><span class="sr-only">Rechercher un profil par nom, pseudo ou alias</span><input type="search" id="person-filter" placeholder="Nom, pseudo ou alias"></label>
           <div id="person-list" class="person-list"></div>
         </div>
 
-        <div class="person-panel person-main">
-          <div id="person-detail" class="person-detail empty">Selectionne ou cree une fiche personne.</div>
-          <details class="person-alias-drawer hidden" id="person-alias-drawer" open>
+        <form id="person-form" class="person-panel person-form" aria-labelledby="person-form-title">
+          <h3 id="person-form-title">Nouveau profil</h3>
+          <div class="person-fields">
+            <label>Nom ou pseudo public
+              <input type="text" id="person-name" placeholder="Ex. Camille Laurent" maxlength="160" required>
+            </label>
+            <label>Type de profil
+              <select id="person-type">
+                <option value="creator">Créateur ou créatrice</option>
+                <option value="public_figure">Personnalité publique</option>
+                <option value="artist">Artiste</option>
+                <option value="journalist">Journaliste</option>
+                <option value="athlete">Sportif ou sportive</option>
+                <option value="consented_person">Personne consentante</option>
+                <option value="unknown_public">Profil public à vérifier</option>
+              </select>
+            </label>
+            <label>Alias et anciens pseudos
+              <textarea id="person-aliases" rows="2" placeholder="Un alias par ligne"></textarea>
+            </label>
+            <label>Noms d’utilisateur
+              <textarea id="person-usernames" rows="2" placeholder="@pseudo, @autre_compte"></textarea>
+            </label>
+          </div>
+          <label>Comptes publics connus
+            <textarea id="person-accounts" rows="2" placeholder="Une adresse https://… par ligne"></textarea>
+          </label>
+          <details id="person-advanced">
+            <summary><i data-lucide="sliders-horizontal"></i> Mots-clés, exclusions et autres détails</summary>
+            <div class="person-fields">
+              <label>Mots-clés à privilégier
+                <textarea id="person-positive" rows="2" placeholder="Métier, projet, plateforme"></textarea>
+              </label>
+              <label>Mots-clés à exclure
+                <textarea id="person-exclude" rows="2" placeholder="Homonymes, faux positifs"></textarea>
+              </label>
+              <label>Année de naissance déclarée
+                <input type="number" id="person-birth-year" min="1900" placeholder="Facultatif">
+              </label>
+              <label class="person-age"><input type="checkbox" id="person-adult-confirmed"> Je confirme que cette personne est majeure</label>
+            </div>
+            <label>Notes
+              <textarea id="person-notes" rows="2" placeholder="Informations utiles à la vérification du profil" maxlength="5000"></textarea>
+            </label>
+          </details>
+          <div class="person-guard">
+            <i data-lucide="shield-check"></i>
+            <div>
+              <strong>Respect de la vie privée</strong>
+              <p>Utilisez des données publiques ou partagées avec consentement. Les comptes privés, adresses, téléphones et positions en temps réel sont exclus.</p>
+              <div class="person-checks">
+                <label><input type="checkbox" id="person-public-only" checked required> Sources publiques uniquement</label>
+                <label><input type="checkbox" id="person-safe-mode" checked required> Mode sécurisé</label>
+              </div>
+            </div>
+          </div>
+          <p role="alert" id="person-form-error"></p>
+          <div class="person-form-actions">
+            <button type="button" id="btn-person-cancel-edit" class="btn btn-secondary hidden"><span>Annuler</span></button>
+            <button type="submit" id="btn-person-save" class="btn btn-primary"><i data-lucide="check"></i><span>Créer le profil</span></button>
+          </div>
+        </form>
+
+        <div class="person-panel person-main hidden">
+          <div id="person-detail" class="person-detail empty" tabindex="-1"></div>
+          <details class="person-alias-drawer hidden" id="person-alias-drawer">
             <summary>
-              <span><i data-lucide="tags"></i> Alias a valider</span>
+              <span><i data-lucide="tags"></i> Alias à valider</span>
               <span id="person-alias-summary">0 candidat</span>
             </summary>
             <div id="person-alias-candidates" class="person-alias-candidates"></div>
           </details>
+          <h4>Recherche de médias</h4>
           <div class="person-search-controls">
             <label>Profondeur<select id="person-depth">
               <option value="quick">Rapide</option>
-              <option value="normal" selected>Normal</option>
-              <option value="deep">Profond</option>
-              <option value="archive">Archive</option>
+              <option value="normal" selected>Standard</option>
+              <option value="deep">Approfondie</option>
+              <option value="archive">Archives</option>
             </select></label>
-            <label>Requêtes max<input type="number" id="person-max-queries" min="1" max="40" value="10"></label>
-            <label>Score minimum<input type="number" id="person-min-score" min="0" max="100" value="35"></label>
+            <label>Requêtes max.<input type="number" id="person-max-queries" min="1" max="40" value="10" required></label>
+            <label>Score minimum<input type="number" id="person-min-score" min="0" max="100" value="35" required></label>
             <label class="person-inline-check"><input type="checkbox" id="person-include-nsfw"> Sources 18+ publiques</label>
-            <button id="btn-person-resolve" class="btn btn-secondary" type="button" disabled><i data-lucide="contact"></i><span>Résoudre les alias</span></button>
-            <button id="btn-person-plan" class="btn btn-secondary" type="button" disabled><i data-lucide="list-checks"></i><span>Plan</span></button>
-            <button id="btn-person-search" class="btn btn-primary" type="button" disabled><i data-lucide="radar"></i><span>Lancer</span></button>
-            <button id="btn-person-report" class="btn btn-secondary" type="button" disabled><i data-lucide="file-text"></i><span>Rapport</span></button>
-            <button id="btn-person-report-html" class="btn btn-secondary" type="button" disabled title="Ouvrir le dossier HTML imprimable / PDF"><i data-lucide="printer"></i><span>Dossier HTML/PDF</span></button>
-            <button id="btn-person-graph" class="btn btn-secondary" type="button" disabled><i data-lucide="network"></i><span>Graphe</span></button>
           </div>
-          <div id="person-query-plan" class="person-query-plan"></div>
+          <div class="person-commands">
+            <button id="btn-person-search" class="btn btn-primary" type="button" disabled><i data-lucide="search"></i><span>Rechercher</span></button>
+            <button id="btn-person-resolve" class="btn btn-secondary" type="button" disabled><i data-lucide="contact"></i><span>Résoudre les alias</span></button>
+            <button id="btn-person-plan" class="btn btn-secondary" type="button" disabled><i data-lucide="list-checks"></i><span>Voir le plan</span></button>
+          </div>
+          <details id="person-plan-drawer">
+            <summary>Plan et couverture des sources</summary>
+            <div id="person-query-plan" class="person-query-plan"></div>
+          </details>
           <div class="person-subgrid">
             <div>
               <div class="person-panel-header">
-                <h4>Galerie personne</h4>
+                <h4>Galerie <span id="person-media-count"></span></h4>
                 <button id="btn-person-gallery-export" class="icon-btn" type="button" disabled title="Exporter la galerie" aria-label="Exporter la galerie personne"><i data-lucide="download"></i></button>
               </div>
               <div class="person-gallery-filters" aria-label="Filtres de la galerie personne">
@@ -237,13 +336,15 @@
               </div>
               <div id="person-media-list" class="person-media-list"></div>
             </div>
-            <div>
-              <h4>Timeline</h4>
+            <details>
+              <summary><i data-lucide="calendar-days"></i> Chronologie</summary>
               <div id="person-timeline-list" class="person-timeline-list"></div>
-              <h4>Regles</h4>
+            </details>
+            <details>
+              <summary><i data-lucide="list-filter"></i> Règles de validation</summary>
               <form id="person-rule-form" class="person-rule-form">
                 <label class="sr-only" for="person-rule-value">Valeur de la règle</label>
-                <input type="text" id="person-rule-value" placeholder="mot, domaine, url a traiter...">
+                <input type="text" id="person-rule-value" placeholder="Mot, domaine ou URL" required>
                 <label class="sr-only" for="person-rule-type">Type de la règle</label>
                 <select id="person-rule-type">
                   <option value="keyword">Mot-clé</option>
@@ -267,12 +368,18 @@
                 <button class="btn btn-secondary btn-small" type="submit" aria-label="Ajouter la règle"><i data-lucide="plus"></i></button>
               </form>
               <div id="person-rule-list" class="person-rule-list"></div>
-            </div>
+            </details>
           </div>
           <details class="person-evidence-drawer hidden" id="person-media-details-drawer">
             <summary><span><i data-lucide="badge-check"></i> Preuves du média</span><span id="person-media-details-summary"></span></summary>
             <div id="person-media-details" class="person-media-details"></div>
           </details>
+          <h4>Analyse et export</h4>
+          <div class="person-commands">
+            <button id="btn-person-report" class="btn btn-secondary" type="button" disabled><i data-lucide="file-text"></i><span>Rapport</span></button>
+            <button id="btn-person-graph" class="btn btn-secondary" type="button" disabled><i data-lucide="network"></i><span>Relations</span></button>
+            <button id="btn-person-report-html" class="btn btn-secondary" type="button" disabled title="Ouvrir le dossier imprimable"><i data-lucide="printer"></i><span>Imprimer ou créer un PDF</span></button>
+          </div>
           <details class="person-evidence-drawer hidden" id="person-analysis-drawer">
             <summary><span><i data-lucide="chart-no-axes-combined"></i> Analyse publique</span><span id="person-analysis-summary"></span></summary>
             <div id="person-analysis-content" class="person-analysis-content"></div>
@@ -284,559 +391,167 @@
     <!-- SEARCH & CONTROLS SECTION -->
     <section class="search-section workspace-section" id="media-search-view" data-app-view="search" role="tabpanel" aria-labelledby="tab-search">
       <form id="search-form" class="search-form">
+        <h1>Explorer les médias</h1>
+        <p>Recherchez des photos et vidéos parmi <span data-total>nos</span> sources et fonds publics.</p>
         <div class="search-input-wrapper">
           <i data-lucide="search" class="search-icon"></i>
           <label class="sr-only" for="search-input">Termes de recherche</label>
-          <input 
-            type="text" 
-            id="search-input" 
-            placeholder="Entrez des termes de recherche... (ex: cyberpunk, space, nature)" 
-            required 
-            autocomplete="off"
-          >
-          <button type="button" id="btn-cancel-search" class="btn-search-cancel hidden">
-            <i data-lucide="square"></i>
-            <span>Annuler</span>
+          <input type="search" id="search-input" role="combobox" aria-controls="query-suggestions" aria-expanded="false" aria-autocomplete="list" placeholder="Rechercher un sujet, un lieu, un mot-clé…" maxlength="160" required autocomplete="off">
+          <button type="button" class="image-search" data-go="reverse" aria-label="Rechercher par image" title="Rechercher par image"><i data-lucide="scan-line"></i></button>
+          <button type="button" id="btn-cancel-search" class="btn-search-cancel hidden" aria-label="Annuler la recherche">
+            <i data-lucide="square"></i><span>Annuler</span>
           </button>
-          <button type="submit" id="btn-search-submit" class="btn-submit">
-            <span>Aspirer</span>
-            <i data-lucide="arrow-right"></i>
+          <button type="submit" id="btn-search-submit" class="btn-submit" aria-label="Rechercher">
+            <span>Rechercher</span><i data-lucide="arrow-right"></i>
           </button>
         </div>
-        <!-- Sources Panel -->
-        <div class="sources-panel">
-          <div class="sources-row" style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem;">
-            <div class="sources-group" style="flex: 1; min-width: 250px;">
-              <div class="sources-group-header">
-                <span class="panel-label">Sources à interroger :</span>
-                <label class="sr-only" for="source-catalog-search">Filtrer la liste des sources</label>
-                <input type="search" id="source-catalog-search" class="source-catalog-search" placeholder="Filtrer les 122 sources (ex. wayback, wiki, nsfw)...">
-              </div>
-              <div class="sources-list" style="margin-top: 0.5rem;">
-                <label class="source-chip" for="src-duckduckgo">
-                  <input type="checkbox" id="src-duckduckgo" value="duckduckgo" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-duckduckgo"></span>
-                    <i data-lucide="image" class="chip-icon"></i>
-                    DuckDuckGo Images
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-bing">
-                  <input type="checkbox" id="src-bing" value="bing" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-bing"></span>
-                    <i data-lucide="search" class="chip-icon"></i>
-                    Bing Images
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-google">
-                  <input type="checkbox" id="src-google" value="google">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-google"></span>
-                    <i data-lucide="search" class="chip-icon"></i>
-                    Google API
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-brave">
-                  <input type="checkbox" id="src-brave" value="brave">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-brave"></span>
-                    <i data-lucide="search" class="chip-icon"></i>
-                    Brave API
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-flickr">
-                  <input type="checkbox" id="src-flickr" value="flickr" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-flickr"></span>
-                    <i data-lucide="camera" class="chip-icon"></i>
-                    Flickr Photos
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-wikimedia">
-                  <input type="checkbox" id="src-wikimedia" value="wikimedia" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-wikimedia"></span>
-                    <i data-lucide="globe" class="chip-icon"></i>
-                    Wikimedia Commons
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-youtube">
-                  <input type="checkbox" id="src-youtube" value="youtube" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-youtube"></span>
-                    <i data-lucide="youtube" class="chip-icon"></i>
-                    YouTube Videos
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-reddit">
-                  <input type="checkbox" id="src-reddit" value="reddit" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-reddit"></span>
-                    <i data-lucide="message-square" class="chip-icon"></i>
-                    Reddit Media
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-telegram">
-                  <input type="checkbox" id="src-telegram" value="telegram">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-telegram"></span>
-                    <i data-lucide="send" class="chip-icon"></i>
-                    Telegram Public
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-instagram">
-                  <input type="checkbox" id="src-instagram" value="instagram">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-instagram"></span>
-                    <i data-lucide="instagram" class="chip-icon"></i>
-                    Instagram
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-facebook">
-                  <input type="checkbox" id="src-facebook" value="facebook">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-facebook"></span>
-                    <i data-lucide="facebook" class="chip-icon"></i>
-                    Facebook
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-tiktok">
-                  <input type="checkbox" id="src-tiktok" value="tiktok">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-tiktok"></span>
-                    <i data-lucide="music" class="chip-icon"></i>
-                    TikTok
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-x">
-                  <input type="checkbox" id="src-x" value="x">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-x"></span>
-                    <i data-lucide="twitter" class="chip-icon"></i>
-                    X (Twitter)
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-pinterest">
-                  <input type="checkbox" id="src-pinterest" value="pinterest">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-pinterest"></span>
-                    <i data-lucide="bookmark" class="chip-icon"></i>
-                    Pinterest
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-wayback">
-                  <input type="checkbox" id="src-wayback" value="wayback" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-wayback"></span>
-                    <i data-lucide="archive" class="chip-icon"></i>
-                    Wayback Machine
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-vimeo">
-                  <input type="checkbox" id="src-vimeo" value="vimeo" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-vimeo"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    Vimeo Videos
-                  </span>
-                </label>
-
-                <label class="source-chip" for="src-dailymotion">
-                  <input type="checkbox" id="src-dailymotion" value="dailymotion" checked>
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-dailymotion"></span>
-                    <i data-lucide="play" class="chip-icon"></i>
-                    Dailymotion
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-freeones">
-                  <input type="checkbox" id="src-freeones" value="freeones">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-freeones"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    FreeOnes (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-freeonesforum">
-                  <input type="checkbox" id="src-freeonesforum" value="freeonesforum">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-freeonesforum"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    FreeOnes Forum (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-babesource">
-                  <input type="checkbox" id="src-babesource" value="babesource">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-babesource"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    BabeSource (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-erome">
-                  <input type="checkbox" id="src-erome" value="erome">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-erome"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    Erome (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-redgifs">
-                  <input type="checkbox" id="src-redgifs" value="redgifs">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-redgifs"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    RedGIFs (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-imagebam">
-                  <input type="checkbox" id="src-imagebam" value="imagebam">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-imagebam"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    ImageBam (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-imagefap">
-                  <input type="checkbox" id="src-imagefap" value="imagefap">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-imagefap"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    ImageFap (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-pornpics">
-                  <input type="checkbox" id="src-pornpics" value="pornpics">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-pornpics"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    PornPics (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-babepedia">
-                  <input type="checkbox" id="src-babepedia" value="babepedia">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-babepedia"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    BabePedia (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-camwhores">
-                  <input type="checkbox" id="src-camwhores" value="camwhores">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-camwhores"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    CamWhores Tags (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-pornzog">
-                  <input type="checkbox" id="src-pornzog" value="pornzog">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-pornzog"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    PornZog (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-onlyfans">
-                  <input type="checkbox" id="src-onlyfans" value="onlyfans">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-onlyfans"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    OnlyFans public
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-fansly">
-                  <input type="checkbox" id="src-fansly" value="fansly">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-fansly"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    Fansly public
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-mym">
-                  <input type="checkbox" id="src-mym" value="mym">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-mym"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    MYM public
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-xhamster">
-                  <input type="checkbox" id="src-xhamster" value="xhamster">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-xhamster"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    xHamster (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-xvideos">
-                  <input type="checkbox" id="src-xvideos" value="xvideos">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-xvideos"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    XVideos (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-spankbang">
-                  <input type="checkbox" id="src-spankbang" value="spankbang">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-spankbang"></span>
-                    <i data-lucide="heart" class="chip-icon" style="color:#f43f5e;"></i>
-                    SpankBang (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-pornhub">
-                  <input type="checkbox" id="src-pornhub" value="pornhub">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-pornhub"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    Pornhub (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-youporn">
-                  <input type="checkbox" id="src-youporn" value="youporn">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-youporn"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    YouPorn (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-tube8">
-                  <input type="checkbox" id="src-tube8" value="tube8">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-tube8"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    Tube8 (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-tnaflix">
-                  <input type="checkbox" id="src-tnaflix" value="tnaflix">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-tnaflix"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    TNAFlix (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-motherless">
-                  <input type="checkbox" id="src-motherless" value="motherless">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-motherless"></span>
-                    <i data-lucide="images" class="chip-icon"></i>
-                    Motherless (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-eporner">
-                  <input type="checkbox" id="src-eporner" value="eporner">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-eporner"></span>
-                    <i data-lucide="braces" class="chip-icon"></i>
-                    Eporner API (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-xnxx">
-                  <input type="checkbox" id="src-xnxx" value="xnxx">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-xnxx"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    XNXX (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-hqporner">
-                  <input type="checkbox" id="src-hqporner" value="hqporner">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-hqporner"></span>
-                    <i data-lucide="shield-alert" class="chip-icon"></i>
-                    HQPorner (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-nuvid">
-                  <input type="checkbox" id="src-nuvid" value="nuvid">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-nuvid"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    Nuvid (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-drtuber">
-                  <input type="checkbox" id="src-drtuber" value="drtuber">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-drtuber"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    DrTuber (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-pornone">
-                  <input type="checkbox" id="src-pornone" value="pornone">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-pornone"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    PornOne (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-youjizz">
-                  <input type="checkbox" id="src-youjizz" value="youjizz">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-youjizz"></span>
-                    <i data-lucide="video" class="chip-icon"></i>
-                    YouJizz (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-phunforum">
-                  <input type="checkbox" id="src-phunforum" value="phunforum">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-phunforum"></span>
-                    <i data-lucide="messages-square" class="chip-icon"></i>
-                    Phun Forum (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-planetsuzy">
-                  <input type="checkbox" id="src-planetsuzy" value="planetsuzy">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-planetsuzy"></span>
-                    <i data-lucide="messages-square" class="chip-icon"></i>
-                    PlanetSuzy (18+)
-                  </span>
-                </label>
-
-                <label class="source-chip adult-source hidden" for="src-bellazon">
-                  <input type="checkbox" id="src-bellazon" value="bellazon">
-                  <span class="chip-custom">
-                    <span class="source-status-dot idle" id="dot-bellazon"></span>
-                    <i data-lucide="messages-square" class="chip-icon"></i>
-                    Bellazon Forum (18+)
-                  </span>
-                </label>
-                
-              </div>
-            </div>
-            <div class="safety-group" style="min-width: 200px;">
-              <span class="panel-label">Sécurité :</span>
-              <div class="safety-list" style="margin-top: 0.5rem;">
-                <label class="source-chip" for="safe-search-toggle">
-                  <input type="checkbox" id="safe-search-toggle" checked>
-                  <span class="chip-custom">
-                    <i data-lucide="shield-check" class="chip-icon"></i>
-                    Filtre Adulte (SafeSearch)
-                  </span>
-                </label>
-                <label class="source-chip adult-confirmation" for="adult-confirmed-toggle">
-                  <input type="checkbox" id="adult-confirmed-toggle">
-                  <span class="chip-custom">
-                    <i data-lucide="badge-check" class="chip-icon"></i>
-                    Je confirme avoir 18 ans
-                  </span>
-                </label>
-                <button type="button" id="btn-nsfw-preset" class="nsfw-preset-btn">
-                  <i data-lucide="badge-alert"></i>
-                  <span>Mode NSFW public</span>
-                </button>
-                <div class="nsfw-mode-note" id="nsfw-mode-note">
-                  SafeSearch actif : les sources NSFW sont masquées et désélectionnées.
-                </div>
-                <label class="safety-control" for="safety-risk-mode">
-                  <span>Mode anti-ban</span>
-                  <select id="safety-risk-mode" class="select-custom">
-                    <option value="cautious" selected>Prudent</option>
-                    <option value="balanced">Equilibre</option>
-                  </select>
-                </label>
-                <label class="safety-control" for="search-match-mode">
-                  <span>Pertinence</span>
-                  <select id="search-match-mode" class="select-custom">
-                    <option value="strict">Strict</option>
-                    <option value="smart" selected>Intelligent</option>
-                    <option value="broad">Large</option>
-                  </select>
-                </label>
-                <label class="safety-control" for="media-kind-mode">
-                  <span>Médias à aspirer</span>
-                  <select id="media-kind-mode" class="select-custom">
-                    <option value="both" selected>Photos + vidéos</option>
-                    <option value="photos">Photos seulement</option>
-                    <option value="videos">Vidéos seulement</option>
-                  </select>
-                </label>
-                <label class="safety-control" for="account-scrape-mode">
-                  <span>Comptes trouvés</span>
-                  <select id="account-scrape-mode" class="select-custom">
-                    <option value="complete" selected>Compte complet</option>
-                    <option value="strict">Strict terme</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-
-            <div class="filters-group" style="min-width: 320px;">
-              <span class="panel-label">Filtres média disponibles :</span>
-              <div class="filters-dropdowns" style="margin-top: 0.5rem; display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                <label class="sr-only" for="filter-size">Taille des médias recherchés</label>
-                <select id="filter-size" class="select-custom">
-                  <option value="">Toutes tailles</option>
-                  <option value="Small">Petite</option>
-                  <option value="Medium">Moyenne</option>
-                  <option value="Large">Grande (HD)</option>
-                  <option value="Wallpaper">Fond d'écran</option>
-                </select>
-                <label class="sr-only" for="filter-type">Type des médias recherchés</label>
-                <select id="filter-type" class="select-custom">
-                  <option value="">Tous types</option>
-                  <option value="photo">Photos</option>
-                  <option value="gif">GIFs Animés</option>
-                </select>
-              </div>
-            </div>
-          </div>
+        <div class="suggestion-anchor"><div id="query-suggestions" role="listbox" aria-label="Suggestions de recherche" hidden></div></div>
+        <div class="hero-options">
+          <label class="kind-picker">
+            <i data-lucide="images"></i>
+            <select id="media-kind-mode" aria-label="Médias à rechercher">
+              <option value="both" selected>Tous les médias</option>
+              <option value="photos">Photos</option>
+              <option value="videos">Vidéos</option>
+            </select>
+            <i data-lucide="chevron-down"></i>
+          </label>
+          <button type="button" data-panel="sources"><i data-lucide="layers"></i>Sources <b id="active-source-count">…</b></button>
+          <button type="button" data-panel="filters"><i data-lucide="sliders-horizontal"></i>Filtres <b hidden id="active-filter-count"></b></button>
+          <button type="button" id="semantic-mode" aria-label="Recherche IA" aria-pressed="false" title="Rechercher par sens et classer les résultats sur cet appareil"><i data-lucide="sparkles"></i><span>Recherche IA</span></button>
+          <button type="button" data-panel="filters" class="safe-state"><i data-lucide="shield-check"></i><span id="safety-label">SafeSearch actif</span></button>
         </div>
+        <div id="semantic-status" role="status" hidden></div>
       </form>
     </section>
-
+    <dialog class="sheet" id="sources-panel" aria-labelledby="sources-heading">
+      <header><h2 id="sources-heading">Sources de recherche</h2><button data-close aria-label="Fermer"><i data-lucide="x"></i></button></header>
+      <div class="sheet-content">
+        <label class="sr-only" for="source-catalog-search">Filtrer les sources</label>
+        <div class="catalog-fields">
+          <input type="search" id="source-catalog-search" placeholder="Chercher une source…" autofocus>
+          <select id="source-scope" aria-label="Filtrer le catalogue">
+            <option value="all">Tout afficher</option>
+            <option value="new">Nouveautés</option>
+            <option value="collections">Fonds spécialisés</option>
+            <option value="direct">Sources directes</option>
+            <option value="image">Photos</option>
+            <option value="video">Vidéos</option>
+            <option value="free">Sans clé obligatoire</option>
+            <option value="missing">À configurer</option>
+            <option value="error">En erreur</option>
+          </select>
+          <select id="source-pack" aria-label="Remplacer la sélection par un groupe thématique">
+            <option value="">Par thème…</option>
+            <option value="culture">Art et patrimoine</option>
+            <option value="science">Nature et sciences</option>
+            <option value="games">Jeux et animation</option>
+            <option value="video">Vidéos publiques</option>
+            <option value="reference">Livres et documents</option>
+          </select>
+        </div>
+        <div class="source-presets">
+          <button type="button" data-preset="default">Par défaut</button>
+          <button type="button" data-preset="selected" aria-pressed="false">Sélectionnées</button>
+          <button type="button" data-preset="clear">Tout retirer</button>
+          <label class="save-sources"><input type="checkbox" id="remember-sources"> Mémoriser hors 18+</label>
+        </div>
+        <details class="catalog-test" id="catalog-test">
+          <summary><i data-lucide="activity"></i> Tester une source</summary>
+          <div class="catalog-probe">
+            <select id="test-source-id" aria-label="Source à tester"></select>
+            <button type="button" class="btn btn-secondary" id="run-source-test">Tester</button>
+          </div>
+          <p role="status" id="test-source-result"></p>
+        </details>
+        <details id="health-panel" class="catalog-test">
+          <summary><i data-lucide="chart-no-axes-column"></i> Fiabilité des sources</summary>
+          <p>Les tests utilisent les termes du catalogue et respectent vos filtres. Un résultat vide compte comme une réponse, pas comme un média trouvé.</p>
+          <div class="health-controls">
+            <button type="button" class="btn btn-secondary" id="health-audit">Tester les sources visibles</button>
+            <button type="button" class="btn btn-secondary" id="health-export">Exporter CSV</button>
+          </div>
+          <progress id="health-progress" hidden></progress>
+          <p role="status" id="health-summary"></p>
+          <div id="health-rows"></div>
+        </details>
+        <div class="sources-list"></div>
+        <div id="catalog-empty" role="status" hidden>Aucune source ne correspond à ces filtres.</div>
+      </div>
+      <footer><span id="selection-total" role="status"></span><button class="btn btn-primary" data-close>Terminé</button></footer>
+    </dialog>
+    <dialog class="sheet" id="filters-panel" aria-labelledby="filters-heading">
+      <header><h2 id="filters-heading">Filtres de recherche</h2><button data-close aria-label="Fermer"><i data-lucide="x"></i></button></header>
+      <div class="sheet-content">
+        <div class="query-options">
+          <label for="filter-size">Taille
+            <select id="filter-size">
+              <option value="">Toutes tailles</option><option value="Small">Petite</option>
+              <option value="Medium">Moyenne</option><option value="Large">Grande (HD)</option>
+              <option value="Wallpaper">Fond d’écran</option>
+            </select>
+          </label>
+          <label for="filter-type">Type d’image
+            <select id="filter-type"><option value="">Tous types</option><option value="photo">Photos</option><option value="gif">GIF animés</option></select>
+          </label>
+          <label for="search-match-mode">Mode de pertinence
+            <select id="search-match-mode"><option value="strict">Strict</option><option value="smart" selected>Intelligent</option><option value="broad">Large</option></select>
+          </label>
+          <label for="account-scrape-mode">Comptes publics
+            <select id="account-scrape-mode"><option value="complete">Compte complet</option><option value="strict">Terme exact</option></select>
+          </label>
+          <label for="safety-risk-mode">Rythme des requêtes
+            <select id="safety-risk-mode"><option value="cautious">Prudent</option><option value="balanced">Équilibré</option></select>
+          </label>
+        </div>
+        <div class="safety-list">
+          <label><input type="checkbox" id="safe-search-toggle" checked> Activer SafeSearch</label>
+          <div class="nsfw-mode-note" id="nsfw-mode-note"></div>
+          <label><input type="checkbox" id="adult-confirmed-toggle"> Je confirme avoir 18 ans ou plus</label>
+          <button type="button" id="btn-nsfw-preset" class="nsfw-preset-btn">Sélectionner les sources publiques 18+</button>
+        </div>
+      </div>
+      <footer><button class="btn btn-secondary" id="reset-filters">Réinitialiser</button><button class="btn btn-primary" data-close>Terminé</button></footer>
+    </dialog>
+    <dialog class="sheet" id="help-panel" aria-labelledby="help-heading">
+      <header><h2 id="help-heading">Aide et raccourcis</h2><button data-close aria-label="Fermer"><i data-lucide="x"></i></button></header>
+      <div class="sheet-content">
+        <h3>Explorer</h3><p>Choisissez vos sources et vos filtres, puis lancez une recherche. Les résultats s’affichent à mesure que les sources répondent. Certaines nécessitent une clé dans Connexions API.</p>
+        <h3>Sources</h3><p>Une sélection rapide remplace les sources cochées. Vous pouvez la personnaliser, puis la mémoriser sur cet appareil. Les sources réservées aux adultes restent exclues de la sélection enregistrée. Le test individuel utilise le terme indiqué dans le panneau.</p>
+        <h3>À découvrir</h3><p>La sélection intégrée présente des images générées par IA. Filtrez-les par thème, ouvrez-les ou ajoutez-les à vos favoris. Elles restent distinctes des résultats du Web.</p>
+        <h3>Raccourcis</h3>
+        <dl><dt>Accéder à la recherche</dt><dd><kbd>/</kbd></dd>
+        <dt>Parcourir les médias ouverts</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+        <dt>Fermer la fenêtre</dt><dd><kbd>Échap</kbd></dd>
+        <dt>Afficher l’aide</dt><dd><kbd>?</kbd></dd></dl>
+      </div>
+    </dialog>
+    <section class="workspace-section" id="discover" aria-labelledby="discover-heading">
+      <div class="discover-head">
+        <h2 id="discover-heading">À découvrir</h2>
+        <button class="about-gallery" data-panel="help" title="Sélection locale d’images générées par IA" aria-label="À propos de la sélection locale"><i data-lucide="info"></i></button>
+        <div class="display-options">
+          <button id="shuffle" title="Mélanger la sélection" aria-label="Mélanger la sélection"><i data-lucide="shuffle"></i><span>Mélanger</span></button>
+          <div class="discovery-layout">
+            <button type="button" data-layout="mosaic" aria-label="Affichage mosaïque" aria-pressed="true" title="Mosaïque"><i data-lucide="panels-top-left"></i></button>
+            <button type="button" data-layout="grid" aria-label="Affichage grille" aria-pressed="false" title="Grille"><i data-lucide="layout-grid"></i></button>
+          </div>
+        </div>
+      </div>
+      <div class="topics" role="group" aria-label="Thèmes de la sélection"></div>
+      <div id="discover-grid" data-layout="mosaic"></div>
+    </section>
+    <header id="results-heading" class="workspace-section" hidden>
+      <div><h2 id="results-title">Résultats</h2><p id="results-summary" role="status"></p></div>
+      <button class="btn btn-secondary" id="retry-failed" hidden><i data-lucide="refresh-cw"></i><span>Réessayer</span></button>
+      <button class="btn btn-secondary" id="back-discover"><i data-lucide="compass"></i>Découvrir</button>
+      <button class="btn btn-secondary" data-go="monitors" id="watch-search"><i data-lucide="radar"></i>Créer une veille</button>
+      <button class="btn btn-secondary" id="open-journal" aria-controls="status-console-wrapper" aria-expanded="false"><i data-lucide="activity"></i>Journal</button>
+    </header>
+    <section class="workspace-section" id="local-matches" aria-labelledby="local-title" hidden>
+      <h3 id="local-title">Dans la sélection locale</h3>
+      <div id="local-tiles"></div>
+    </section>
     <!-- LIVE CONSOLE STATUS -->
     <section class="console-section hidden workspace-section" id="status-console-wrapper">
       <div class="console-header">
@@ -845,7 +560,7 @@
           <span class="dot yellow"></span>
           <span class="dot green"></span>
         </div>
-        <div class="console-title">Journal d'aspiration en direct</div>
+        <div class="console-title">Journal de recherche</div>
         <button id="btn-clear-console" class="btn-clear" title="Effacer la console" aria-label="Effacer la console">
           <i data-lucide="trash-2"></i>
         </button>
@@ -865,10 +580,11 @@
         <i data-lucide="video"></i>
         <span>Vidéos : <strong id="count-videos">0</strong></span>
       </div>
+      <button type="button" class="btn btn-secondary" id="toggle-actions" aria-expanded="false" aria-controls="result-actions"><i data-lucide="download"></i>Actions</button>
       <div class="search-filter-wrapper">
         <i data-lucide="filter" class="filter-icon"></i>
         <label class="sr-only" for="filter-input">Filtrer les résultats par titre ou source</label>
-        <input type="text" id="filter-input" placeholder="Filtrer par titre ou source...">
+        <input type="text" id="filter-input" placeholder="Titre ou source…">
       </div>
 
       <!-- Dedicated Source Filter -->
@@ -876,67 +592,25 @@
         <label class="sr-only" for="source-filter">Filtrer les résultats par source</label>
         <select id="source-filter" class="select-custom source-filter-select">
           <option value="all">Toutes sources</option>
-          <option value="duckduckgo">DuckDuckGo</option>
-          <option value="bing">Bing</option>
-          <option value="google">Google</option>
-          <option value="brave">Brave</option>
-          <option value="flickr">Flickr</option>
-          <option value="wikimedia">Wikimedia Commons</option>
-          <option value="youtube">YouTube</option>
-          <option value="reddit">Reddit</option>
-          <option value="telegram">Telegram Public</option>
-          <option value="instagram">Instagram</option>
-          <option value="facebook">Facebook</option>
-          <option value="tiktok">TikTok</option>
-          <option value="x">X (Twitter)</option>
-          <option value="pinterest">Pinterest</option>
-          <option value="wayback">Wayback Machine</option>
-          <option value="vimeo">Vimeo</option>
-          <option value="dailymotion">Dailymotion</option>
-          <option value="freeones">FreeOnes</option>
-          <option value="freeonesforum">FreeOnes Forum</option>
-          <option value="babesource">BabeSource</option>
-          <option value="erome">Erome</option>
-          <option value="redgifs">RedGIFs</option>
-          <option value="imagebam">ImageBam</option>
-          <option value="imagefap">ImageFap</option>
-          <option value="pornpics">PornPics</option>
-          <option value="babepedia">BabePedia</option>
-          <option value="camwhores">CamWhores</option>
-          <option value="pornzog">PornZog</option>
-          <option value="onlyfans">OnlyFans</option>
-          <option value="fansly">Fansly</option>
-          <option value="mym">MYM</option>
-          <option value="xhamster">xHamster</option>
-          <option value="xvideos">XVideos</option>
-          <option value="spankbang">SpankBang</option>
-          <option value="pornhub">Pornhub</option>
-          <option value="youporn">YouPorn</option>
-          <option value="tube8">Tube8</option>
-          <option value="tnaflix">TNAFlix</option>
-          <option value="motherless">Motherless</option>
-          <option value="eporner">Eporner</option>
-          <option value="xnxx">XNXX</option>
-          <option value="hqporner">HQPorner</option>
-          <option value="nuvid">Nuvid</option>
-          <option value="drtuber">DrTuber</option>
-          <option value="pornone">PornOne</option>
-          <option value="youjizz">YouJizz</option>
-          <option value="phunforum">Phun Forum</option>
-          <option value="planetsuzy">PlanetSuzy</option>
-          <option value="bellazon">Bellazon Forum</option>
         </select>
       </div>
 
+      <select id="sort-media" class="select-custom" aria-label="Trier les médias">
+        <option value="default">Tri par défaut</option>
+        <option value="confidence">Pertinence</option>
+        <option value="resolution">Résolution</option>
+        <option value="title">Titre A à Z</option>
+        <option value="source">Par source</option>
+      </select>
       <!-- Layout Grid Selector -->
-      <div class="layout-selector-wrapper" style="display: flex; gap: 0.2rem; align-items: center; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px; padding: 2px; background: rgba(15, 23, 42, 0.6);">
-        <button class="btn-layout" data-size="small" title="Mise en page compacte" aria-label="Mise en page compacte" style="background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center; border-radius: 4px;"><i data-lucide="layout-grid" style="width: 1.1rem; height: 1.1rem;"></i></button>
-        <button class="btn-layout active" data-size="medium" title="Mise en page par défaut" aria-label="Mise en page par défaut" style="background: var(--accent-blue-gradient); border: none; color: #fff; cursor: pointer; padding: 4px; display: flex; align-items: center; border-radius: 4px;"><i data-lucide="grid" style="width: 1.1rem; height: 1.1rem;"></i></button>
-        <button class="btn-layout" data-size="large" title="Mise en page HD" aria-label="Mise en page HD" style="background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center; border-radius: 4px;"><i data-lucide="square" style="width: 1.1rem; height: 1.1rem;"></i></button>
+      <div class="layout-selector-wrapper">
+        <button class="btn-layout" data-size="small" title="Mise en page compacte" aria-label="Mise en page compacte"><i data-lucide="layout-grid"></i></button>
+        <button class="btn-layout active" data-size="medium" title="Mise en page par défaut" aria-label="Mise en page par défaut"><i data-lucide="grid"></i></button>
+        <button class="btn-layout" data-size="large" title="Mise en page HD" aria-label="Mise en page HD"><i data-lucide="square"></i></button>
       </div>
-      <div class="action-buttons-wrapper" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+      <div class="action-buttons-wrapper" id="result-actions">
         <button id="btn-toggle-fav" class="btn btn-secondary" title="Voir mes favoris">
-          <i data-lucide="heart" style="color: var(--accent-purple);"></i>
+          <i data-lucide="heart"></i>
           <span>Mes Favoris</span>
         </button>
         <button id="btn-download-zip" class="btn btn-primary" title="Télécharger les photos filtrées en ZIP">
@@ -958,8 +632,8 @@
         <div class="auto-refresh-control" title="Relancer la recherche active et ajouter uniquement les nouveaux médias">
           <label class="sr-only" for="auto-refresh-interval">Intervalle de rafraîchissement automatique</label>
           <select id="auto-refresh-interval" class="select-custom">
-            <option value="0" selected>Refresh off</option>
-            <option value="60">Chaque 1 min</option>
+            <option value="0" selected>Actualisation</option>
+            <option value="60">Chaque minute</option>
             <option value="180">Chaque 3 min</option>
             <option value="300">Chaque 5 min</option>
             <option value="900">Chaque 15 min</option>
@@ -976,7 +650,7 @@
     <details class="stats-dashboard hidden workspace-section compact-dashboard-drawer" id="stats-dashboard">
       <summary class="dashboard-header">
         <i data-lucide="bar-chart-2" class="dashboard-icon"></i>
-        <h3>Répartition des sources de médias</h3>
+        <h3>Répartition des sources</h3>
         <span class="drawer-summary-value" id="source-breakdown-summary">0 source active</span>
         <button id="btn-reset-source-filter" class="btn btn-secondary btn-compact hidden" type="button" title="Afficher toutes les sources">
           <i data-lucide="rotate-ccw"></i>
@@ -1054,65 +728,93 @@
       </div>
     </section>
 
-    <section class="workflow-dashboard workspace-section">
-      <details class="workflow-drawer">
+    <section class="workflow-dashboard workspace-section" aria-label="Organisation des recherches">
+      <details class="workflow-drawer" id="batch-view" hidden>
         <summary>
-          <span><i data-lucide="list-plus"></i> Recherche batch</span>
-          <span id="batch-count">0 terme</span>
+          <span><i data-lucide="list-plus"></i> Recherche par lots</span>
+          <span id="batch-count">0 requête</span>
         </summary>
         <div class="workflow-body">
-          <label class="sr-only" for="batch-input">Termes ou usernames de la recherche batch</label>
-          <textarea id="batch-input" rows="4" placeholder="Un terme ou username par ligne..."></textarea>
-          <div class="workflow-actions">
-            <button type="button" id="btn-batch-load" class="btn btn-secondary"><i data-lucide="plus"></i><span>Charger</span></button>
-            <button type="button" id="btn-batch-run" class="btn btn-primary"><i data-lucide="play"></i><span>Lancer batch</span></button>
-            <button type="button" id="btn-batch-pause" class="btn btn-secondary hidden"><i data-lucide="pause"></i><span>Pause</span></button>
-            <button type="button" id="btn-batch-resume" class="btn btn-secondary hidden"><i data-lucide="play"></i><span>Reprendre</span></button>
-            <button type="button" id="btn-batch-cancel" class="btn btn-danger hidden"><i data-lucide="square"></i><span>Annuler</span></button>
-            <button type="button" id="btn-batch-clear" class="btn btn-secondary"><i data-lucide="x"></i><span>Vider</span></button>
+          <div class="workflow-heading"><div><h2>Recherche par lots</h2><p>Préparez vos requêtes. Nous les traitons une par une avec les sources sélectionnées dans l’onglet Explorer.</p></div><span class="workflow-limit">20 requêtes par lot</span></div>
+          <div class="batch-workspace">
+            <div class="workflow-card batch-composer">
+              <div class="workflow-card-heading"><i data-lucide="text-cursor-input"></i><h3>Vos requêtes</h3></div>
+              <label for="batch-input">Un nom, un sujet ou un identifiant par ligne</label>
+              <textarea id="batch-input" rows="7" placeholder="Architecture brutaliste&#10;Paysages volcaniques&#10;Archives spatiales" aria-describedby="batch-input-hint" maxlength="5000"></textarea>
+              <p class="workflow-help" id="batch-input-hint">Les doublons sont ignorés. 160 caractères maximum par requête.</p>
+              <button type="button" id="btn-batch-load" class="btn btn-secondary"><i data-lucide="plus"></i><span>Ajouter à la file</span></button>
+            </div>
+            <div class="workflow-card batch-queue-panel">
+              <div class="workflow-card-heading"><i data-lucide="list-ordered"></i><h3>File de traitement</h3><span id="batch-queue-summary">Prête à être remplie</span></div>
+              <div id="batch-progress-wrap" class="batch-progress-wrap hidden"><div class="batch-progress-label"><span id="batch-progress-label">Progression</span><span id="batch-progress-count">0 / 0</span></div><progress id="batch-progress" value="0" max="1" aria-label="Progression du lot"></progress></div>
+              <div class="batch-list" id="batch-list"></div>
+              <div class="workflow-actions batch-actions">
+                <button type="button" id="btn-batch-run" class="btn btn-primary" disabled><i data-lucide="play"></i><span>Lancer le lot</span></button>
+                <button type="button" id="btn-batch-pause" class="btn btn-secondary hidden"><i data-lucide="pause"></i><span>Mettre en pause</span></button>
+                <button type="button" id="btn-batch-resume" class="btn btn-primary hidden"><i data-lucide="play"></i><span>Reprendre</span></button>
+                <button type="button" id="btn-batch-cancel" class="btn btn-secondary hidden"><i data-lucide="square"></i><span>Arrêter le lot</span></button>
+                <button type="button" id="btn-batch-clear" class="btn workflow-text-button" disabled><i data-lucide="trash-2"></i><span>Vider la file</span></button>
+              </div>
+            </div>
           </div>
-          <div class="batch-list" id="batch-list"></div>
+          <p id="batch-feedback" class="workflow-feedback" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p class="workflow-footnote"><i data-lucide="info"></i> La pause et l’arrêt prennent effet après la requête en cours. Les archives Wayback restent accessibles depuis une recherche individuelle.</p>
         </div>
       </details>
 
-      <details class="workflow-drawer">
+      <details class="workflow-drawer" id="history-view" hidden>
         <summary>
           <span><i data-lucide="history"></i> Historique</span>
           <span id="history-count">0 recherche</span>
         </summary>
         <div class="workflow-body">
-          <div class="workflow-actions">
-            <button type="button" id="btn-history-clear" class="btn btn-secondary"><i data-lucide="trash-2"></i><span>Effacer</span></button>
+          <div class="workflow-heading"><div><h2>Historique</h2><p>Retrouvez vos recherches et relancez-les avec leurs sources et leurs paramètres d’origine.</p></div><button type="button" id="btn-history-clear" class="btn btn-secondary" disabled><i data-lucide="trash-2"></i><span>Effacer l’historique</span></button></div>
+          <div class="workflow-toolbar">
+            <div class="workflow-search-field"><i data-lucide="search"></i><label class="sr-only" for="history-query">Rechercher dans l’historique</label><input id="history-query" type="search" placeholder="Rechercher un terme ou une source…" autocomplete="off"></div>
+            <label class="workflow-select-field" for="history-period">Période<select id="history-period"><option value="all">Toute la période</option><option value="1">Dernières 24 heures</option><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></label>
+            <label class="workflow-select-field" for="history-sort">Trier par<select id="history-sort"><option value="recent">Plus récentes</option><option value="oldest">Plus anciennes</option><option value="results">Plus de résultats</option></select></label>
           </div>
+          <div class="workflow-list-heading"><span id="history-filter-count" role="status" aria-live="polite">Vos dernières recherches</span><button type="button" id="btn-history-reset" class="workflow-text-button hidden">Réinitialiser les filtres</button><button type="button" id="btn-history-refresh" class="workflow-text-button"><i data-lucide="refresh-cw"></i> Actualiser</button></div>
+          <p id="history-feedback" class="workflow-feedback" role="status" aria-live="polite" aria-atomic="true"></p>
           <div class="history-list" id="history-list"></div>
+          <p class="workflow-footnote"><i data-lucide="info"></i> Jusqu’à 200 recherches conservées. Relancer actualise les résultats auprès des sources choisies.</p>
         </div>
       </details>
 
-      <details class="workflow-drawer">
+      <details class="workflow-drawer" id="monitors-view" hidden>
         <summary>
-          <span><i data-lucide="radar"></i> Monitoring sauvegardé</span>
+          <span><i data-lucide="radar"></i> Veilles sauvegardées</span>
           <span id="monitor-count">0 veille</span>
         </summary>
         <div class="workflow-body">
-          <div class="workflow-actions">
-            <button type="button" id="btn-monitor-save" class="btn btn-primary"><i data-lucide="bookmark-plus"></i><span>Sauver recherche active</span></button>
-            <button type="button" id="btn-monitor-run" class="btn btn-secondary"><i data-lucide="refresh-cw"></i><span>Vérifier maintenant</span></button>
-            <button type="button" id="btn-monitor-clear" class="btn btn-secondary"><i data-lucide="trash-2"></i><span>Vider</span></button>
+          <div class="workflow-heading"><div><h2>Veilles</h2><p>Transformez une recherche en veille et retrouvez les nouveaux médias lors des prochaines vérifications.</p></div><span class="workflow-limit"><i data-lucide="clock-3"></i> Planification locale</span></div>
+          <div class="monitor-save-card workflow-card">
+            <div><h3>Recherche active</h3><p id="monitor-current"></p><p>Les résultats actuels servent de point de départ pour détecter les nouveautés.</p></div>
+            <label class="workflow-select-field" for="monitor-default-interval">Fréquence<select id="monitor-default-interval"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60" selected>Toutes les heures</option><option value="180">3 heures</option><option value="360">6 heures</option><option value="720">12 heures</option><option value="1440">24 heures</option><option value="10080">Chaque semaine</option></select></label>
+            <button type="button" id="btn-monitor-save" class="btn btn-primary"><i data-lucide="bookmark-plus"></i><span>Créer une veille</span></button>
           </div>
+          <div class="workflow-toolbar monitor-toolbar">
+            <div class="workflow-search-field"><i data-lucide="search"></i><label class="sr-only" for="monitor-query">Rechercher une veille</label><input id="monitor-query" type="search" placeholder="Rechercher une veille…" autocomplete="off"></div>
+            <label class="workflow-select-field" for="monitor-status">Afficher<select id="monitor-status"><option value="all">Toutes les veilles</option><option value="enabled">Actives</option><option value="paused">En pause</option><option value="new">Avec nouveautés</option><option value="error">En erreur</option></select></label>
+            <button type="button" id="btn-monitor-run" class="btn btn-secondary" disabled><i data-lucide="refresh-cw"></i><span>Tout vérifier</span></button>
+          </div>
+          <div class="workflow-list-heading"><span id="monitor-active-count">Aucune veille active</span><button type="button" id="btn-monitor-refresh" class="workflow-text-button"><i data-lucide="refresh-cw"></i> Actualiser</button><button type="button" id="btn-monitor-clear" class="workflow-text-button" disabled><i data-lucide="trash-2"></i> Tout supprimer</button></div>
+          <p id="monitor-feedback" class="workflow-feedback" role="status" aria-live="polite" aria-atomic="true"></p>
           <div class="monitor-list" id="monitor-list"></div>
+          <p class="workflow-footnote"><i data-lucide="info"></i> Les vérifications automatiques nécessitent une application ouverte, un onglet visible et une connexion réseau.</p>
         </div>
       </details>
     </section>
 
     <!-- DUAL DISPLAY ZONES -->
-    <main class="media-display-grid workspace-section">
+    <section id="gallery-results" class="media-display-grid workspace-section">
       
       <!-- ZONE 1: IMAGES -->
       <section class="media-zone images-zone">
         <div class="zone-header">
           <div class="zone-title">
             <i data-lucide="image" class="zone-icon text-blue"></i>
-            <h2 id="images-zone-title">Zone Photos</h2>
+            <h2 id="images-zone-title">Photos</h2>
           </div>
           <span class="badge badge-blue" id="badge-images-count">0</span>
         </div>
@@ -1121,7 +823,7 @@
             <!-- Empty State -->
             <div class="empty-state">
               <i data-lucide="image-down" class="empty-icon"></i>
-              <h3>Prêt à aspirer</h3>
+              <h3>Prêt à rechercher</h3>
               <p>Lancez une recherche pour charger des photos.</p>
             </div>
           </div>
@@ -1133,7 +835,7 @@
         <div class="zone-header">
           <div class="zone-title">
             <i data-lucide="video" class="zone-icon text-purple"></i>
-            <h2 id="videos-zone-title">Zone Vidéos</h2>
+            <h2 id="videos-zone-title">Vidéos</h2>
           </div>
           <span class="badge badge-purple" id="badge-videos-count">0</span>
         </div>
@@ -1142,30 +844,34 @@
             <!-- Empty State -->
             <div class="empty-state">
               <i data-lucide="video-off" class="empty-icon"></i>
-              <h3>Prêt à aspirer</h3>
+              <h3>Prêt à rechercher</h3>
               <p>Lancez une recherche pour charger des vidéos.</p>
             </div>
           </div>
         </div>
       </section>
 
-    </main>
+    </section>
 
-  </div>
+  </main>
 
   <!-- LIGHTBOX FOR IMAGES -->
   <div id="lightbox" class="lightbox modal hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" tabindex="-1">
     <button class="modal-close" id="lightbox-close" aria-label="Fermer l'image"><i data-lucide="x"></i></button>
+    <button id="prev-image" class="image-move" aria-label="Image précédente"><i data-lucide="chevron-left"></i></button>
+    <button id="next-image" class="image-move" aria-label="Image suivante"><i data-lucide="chevron-right"></i></button>
     <div class="lightbox-content">
-      <img id="lightbox-img" src="" alt="Aperçu de l'image sélectionnée">
+      <img id="lightbox-img" alt="Aperçu de l'image sélectionnée">
       <div class="lightbox-details">
-        <h4 id="lightbox-title">Image Title</h4>
+        <h4 id="lightbox-title">Aperçu</h4>
+        <p id="lightbox-status" role="status"></p>
         <div class="lightbox-meta">
           <span class="meta-item"><i data-lucide="info"></i> Source: <strong id="lightbox-source">DDG</strong></span>
           <span class="meta-item" id="lightbox-resolution-wrapper"><i data-lucide="maximize-2"></i> Résolution: <strong id="lightbox-resolution">1920x1080</strong></span>
         </div>
         <div class="lightbox-actions">
-          <a href="" id="lightbox-btn-download" download target="_blank" class="btn btn-primary">
+          <button id="lightbox-favorite" class="btn btn-secondary"><i data-lucide="heart"></i><span>Favori</span></button>
+          <a href="" id="lightbox-btn-download" download class="btn btn-primary">
             <i data-lucide="download"></i> Télécharger
           </a>
           <button id="lightbox-btn-copy" class="btn btn-secondary">
@@ -1198,7 +904,7 @@
         </button>
       </div>
       <div class="video-details">
-        <h4 id="video-title">Video Title</h4>
+        <h4 id="video-title">Vidéo</h4>
         <div class="video-meta">
           <span class="meta-item"><i data-lucide="info"></i> Source: <strong id="video-source">YouTube</strong></span>
           <span class="meta-item"><i data-lucide="clock"></i> Durée: <strong id="video-duration">4:32</strong></span>
@@ -1212,7 +918,14 @@
     </div>
   </div>
 
-  <script src="js/app.js?v=20260726-complete-audit-1" defer></script>
+  <div id="toast" role="status" hidden></div>
+  <script src="js/app.js" defer></script>
+  <script src="js/explorer.js" defer></script>
+  <script src="js/library.js" defer></script>
+  <script src="js/duplicates.js" defer></script>
+  <script src="js/intent.js" defer></script>
+  <script src="js/search-assistant.js" defer></script>
+  <script src="js/reliability.js" defer></script>
 </body>
 </html>
 

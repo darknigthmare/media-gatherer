@@ -14,6 +14,7 @@ const concurrency = Math.max(1, Math.min(3, Number(readArg('concurrency', '1')) 
 const delayMs = Math.max(0, Number(readArg('delay', '350')) || 0);
 const onlySourceIds = new Set(readArg('only').split(',').map(value => value.trim()).filter(Boolean));
 const unsafeMode = process.argv.includes('--unsafe');
+const includeAdult = unsafeMode && process.argv.includes('--adult-confirmed');
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -124,7 +125,7 @@ async function main() {
   if (!adapterResponse.response.ok) throw new Error(`Catalogue adaptateurs HTTP ${adapterResponse.response.status}`);
 
   const catalogSources = sourceResponse.payload.sources || [];
-  const sources = onlySourceIds.size ? catalogSources.filter(source => onlySourceIds.has(source.id)) : catalogSources;
+  const sources = catalogSources.filter(source => (!source.nsfw || includeAdult) && (!onlySourceIds.size || onlySourceIds.has(source.id)));
   const adapters = adapterResponse.payload.adapters || [];
   const adaptersById = new Map(adapters.map(adapter => [adapter.id, adapter]));
   const results = new Array(sources.length);
@@ -163,7 +164,7 @@ async function main() {
       const adapter = adaptersById.get(source.id) || {};
       const query = queryForSource(source, adapter);
       const params = new URLSearchParams({ q: query, safe: (unsafeMode || source.nsfw) ? 'false' : 'true', timeout: '9000' });
-      if (source.nsfw) params.set('adultConfirmed', 'true');
+      if (source.nsfw && includeAdult) params.set('adultConfirmed', 'true');
       const startedAt = Date.now();
       let row;
       try {

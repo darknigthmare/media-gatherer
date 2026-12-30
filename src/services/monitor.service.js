@@ -16,15 +16,15 @@ function safeMonitorConfig(value = {}, existing = {}) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const previous = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
   const checkedSources = Array.isArray(input.checkedSources)
-    ? [...new Set(input.checkedSources.map(source => boundedText(source, 80)).filter(Boolean))].slice(0, 100)
+    ? [...new Set(input.checkedSources.map(source => boundedText(source, 80)).filter(Boolean))]
     : [...(previous.checkedSources || [])];
   return {
     ...previous,
     ...input,
     query: boundedText(input.query == null ? previous.query : input.query, 200),
     checkedSources,
-    safeSearch: input.safeSearch !== false,
-    adultConfirmed: input.adultConfirmed === true,
+    safeSearch: input.safeSearch == null ? previous.safeSearch !== false : input.safeSearch !== false,
+    adultConfirmed: input.adultConfirmed == null ? previous.adultConfirmed === true : input.adultConfirmed === true,
     matchMode: ['strict', 'smart', 'broad'].includes(input.matchMode) ? input.matchMode : (previous.matchMode || 'smart'),
     riskMode: ['cautious', 'balanced', 'aggressive'].includes(input.riskMode) ? input.riskMode : (previous.riskMode || 'cautious'),
     mediaKind: ['photos', 'videos', 'both'].includes(input.mediaKind) ? input.mediaKind : (previous.mediaKind || 'both')
@@ -47,6 +47,7 @@ function normalizeMonitor(input = {}, existing = {}, options = {}) {
   const intervalChanged = intervalMinutes !== existing.intervalMinutes;
   const enabledChanged = enabled !== (existing.enabled === true);
   const suppliedKeys = Array.isArray(input.lastMediaKeys) ? input.lastMediaKeys : existing.lastMediaKeys;
+  const resetBaseline = options.acceptBaseline === true;
   return {
     ...existing,
     id: existing.id || options.id,
@@ -55,17 +56,18 @@ function normalizeMonitor(input = {}, existing = {}, options = {}) {
     enabled,
     intervalMinutes,
     newOnly: input.newOnly == null ? existing.newOnly !== false : input.newOnly !== false,
-    lastRunAt: existing.lastRunAt || (options.acceptBaseline ? boundedText(input.lastRunAt, 80) : '') || null,
+    lastRunAt: (resetBaseline ? boundedText(input.lastRunAt, 80) : existing.lastRunAt) || null,
     nextRunAt: enabled
-      ? ((intervalChanged || enabledChanged || !existing.nextRunAt) ? nextRunAt(intervalMinutes, now) : existing.nextRunAt)
+      ? ((resetBaseline || intervalChanged || enabledChanged || !existing.nextRunAt) ? nextRunAt(intervalMinutes, now) : existing.nextRunAt)
       : null,
-    lastImages: Math.max(0, Number(existing.lastImages ?? (options.acceptBaseline ? input.lastImages : 0)) || 0),
-    lastVideos: Math.max(0, Number(existing.lastVideos ?? (options.acceptBaseline ? input.lastVideos : 0)) || 0),
-    newImages: Math.max(0, Number(existing.newImages || 0) || 0),
-    newVideos: Math.max(0, Number(existing.newVideos || 0) || 0),
+    lastImages: Math.max(0, Number((resetBaseline ? input.lastImages : existing.lastImages) ?? existing.lastImages) || 0),
+    lastVideos: Math.max(0, Number((resetBaseline ? input.lastVideos : existing.lastVideos) ?? existing.lastVideos) || 0),
+    newImages: resetBaseline ? 0 : Math.max(0, Number(existing.newImages || 0) || 0),
+    newVideos: resetBaseline ? 0 : Math.max(0, Number(existing.newVideos || 0) || 0),
+    baselineInitialized: resetBaseline || (existing.baselineInitialized == null ? Boolean(existing.lastRunAt) || Boolean(suppliedKeys?.length) : existing.baselineInitialized === true),
     lastMediaKeys: [...new Set((suppliedKeys || []).map(value => boundedText(value, 1000)).filter(Boolean))].slice(0, 1000),
-    lastNewItems: Array.isArray(existing.lastNewItems) ? existing.lastNewItems.slice(0, 50) : [],
-    lastError: boundedText(existing.lastError, 500) || null,
+    lastNewItems: !resetBaseline && Array.isArray(existing.lastNewItems) ? existing.lastNewItems.slice(0, 50) : [],
+    lastError: resetBaseline ? null : boundedText(existing.lastError, 500) || null,
     createdAt: existing.createdAt || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString()
   };
@@ -89,10 +91,12 @@ function compactMonitorItem(item = {}) {
 
 function applyMonitorResults(monitor, images = [], videos = [], options = {}) {
   const now = Number(options.now || Date.now());
-  const currentItems = [...images, ...videos];
+  const seen = new Set();
+  const currentItems = [...images.map(item => ({ ...item, type: 'image' })), ...videos.map(item => ({ ...item, type: 'video' }))]
+    .filter(item => { const key = monitorMediaKey(item); if (!key || seen.has(key)) return false; seen.add(key); return true; });
   const currentKeys = [...new Set(currentItems.map(monitorMediaKey).filter(Boolean))].slice(0, 1000);
   const previousKeys = new Set(monitor.lastMediaKeys || []);
-  const hasBaseline = previousKeys.size > 0;
+  const hasBaseline = monitor.baselineInitialized == null ? Boolean(monitor.lastRunAt) || previousKeys.size > 0 : monitor.baselineInitialized === true;
   const newItems = hasBaseline ? currentItems.filter(item => {
     const key = monitorMediaKey(item);
     return key && !previousKeys.has(key);
@@ -108,7 +112,9 @@ function applyMonitorResults(monitor, images = [], videos = [], options = {}) {
       lastVideos: videos.length,
       newImages,
       newVideos,
-      lastMediaKeys: currentKeys,
+      baselineInitialized: true,
+      // Retain seen media across empty and partial results, within the existing cap.
+      lastMediaKeys: [...new Set([...currentKeys, ...previousKeys])].slice(0, 1000),
       lastNewItems: newItems.slice(0, 50).map(compactMonitorItem),
       lastError: null,
       updatedAt: new Date(now).toISOString()

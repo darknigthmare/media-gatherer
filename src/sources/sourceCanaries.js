@@ -1,6 +1,9 @@
 const { SOURCE_META } = require('./sourceRegistry');
 
+const { CATALOG_APIS } = require('./extendedSources');
+
 const EXACT_CANARIES = Object.freeze({
+  ...Object.fromEntries(Array.from(CATALOG_APIS, ([id, { query }]) => [id, { query, inputType: 'keyword', expected: 'public_media' }])),
   telegram: { query: 'durov', inputType: 'username', expected: 'public_profile_or_media' },
   github: { query: 'torvalds', inputType: 'username', expected: 'public_profile' },
   bluesky: { query: 'nasa.bsky.social', inputType: 'handle', expected: 'public_profile_or_media' },

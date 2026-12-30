@@ -4,3 +4,10 @@ data/
 launcher/
 node_modules/
 *.log
+.env*
+*.pfx
+*.p12
+.agents/
+.ai-tools/
+.external-sources/
+.claude/

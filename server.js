@@ -5,6 +5,7 @@ const { rateLimit } = require('express-rate-limit');
 const axios = require('axios');
 const cheerio = require('./src/utils/htmlQuery');
 const path = require('path');
+const { resumeHeaders, rangeResponse } = require('./src/services/mediaRange');
 const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
@@ -24,6 +25,7 @@ const {
   SOURCE_CRAWL_ADAPTERS,
   SOURCE_META
 } = require('./src/sources/sourceRegistry');
+const { CATALOG_APIS } = require('./src/sources/extendedSources');
 const { sourceCanary } = require('./src/sources/sourceCanaries');
 const {
   textMatchesAllQueryTokens,
@@ -130,7 +132,6 @@ const SESSION_CONNECTION_TTL_MS = 2 * 60 * 60 * 1000;
 const DATA_SESSION_TTL_DAYS = Math.max(1, Math.min(Number(process.env.MEDIAGATHERER_SESSION_TTL_DAYS) || 30, 365));
 const DATA_SESSION_TTL_MS = DATA_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000;
 const MAX_CONNECTION_SESSIONS = 100;
-const SOURCE_HEALTH = new Map();
 const REMOTE_STORE = createRemoteStore({
   url: process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL,
   token: process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN,
@@ -151,6 +152,7 @@ const allowedOrigins = new Set([
   `http://localhost:${PORT}`,
   `http://127.0.0.1:${PORT}`,
   'https://media-gatherer.vercel.app',
+  ...[process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL].filter(Boolean).map(host => 'https://' + host),
   ...configuredOrigins
 ]);
 app.use(cors({
@@ -166,7 +168,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
+      scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
       mediaSrc: ["'self'", 'blob:', 'https:'],
@@ -178,16 +180,33 @@ app.use(helmet({
   }
 }));
 app.use(express.json({ limit: '5mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
-app.use('/api', (req, res, next) => {
+// Establish a session on the HTML response, before the first parallel API requests.
+function attachSession(req, res, next) {
   const cookieHeader = String(req.headers.cookie || '');
   const cookieValue = cookieHeader.split(';').map(value => value.trim()).find(value => value.startsWith('mg_session='));
   const candidate = cookieValue ? cookieValue.slice('mg_session='.length) : '';
   const sessionId = normalizeSessionId(candidate) || generateSessionId(crypto.randomBytes);
   const maxAgeSeconds = Math.floor(DATA_SESSION_TTL_MS / 1000);
   res.setHeader('set-cookie', `mg_session=${sessionId}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${process.env.VERCEL ? '; Secure' : ''}`);
+  res.setHeader('Cache-Control', 'private, no-store');
   SESSION_CONTEXT.run({ sessionId }, next);
+}
+app.get(['/', '/index.html'], attachSession);
+app.use(express.static(path.join(__dirname, 'public')));
+// Serve pinned model weights in two parts below the serverless response limit.
+const semanticDir = path.dirname(require.resolve('@ternlight/mini/web'));
+app.get('/model/mini-v1/engine.js', (req, res) => res.sendFile(path.join(semanticDir, 'tern_engine.js')));
+app.get('/model/mini-v1/:part', (req, res) => {
+  if (!['0', '1'].includes(req.params.part)) return res.sendStatus(404);
+  const filename = path.join(semanticDir, 'tern_engine_bg.wasm');
+  const bytes = fs.statSync(filename).size;
+  const half = Math.ceil(bytes / 2);
+  const start = req.params.part === '0' ? 0 : half;
+  const end = start ? bytes : half;
+  res.set({ 'Content-Type': 'application/octet-stream', 'Content-Length': String(end - start), 'Cache-Control': 'public, max-age=31536000, immutable' });
+  fs.createReadStream(filename, { start, end: end - 1 }).on('error', () => res.destroy()).pipe(res);
 });
+app.use('/api', attachSession);
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -202,6 +221,10 @@ const searchLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'Limite de recherche atteinte. Reessayez plus tard.' }
+});
+const probeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, limit: 220, standardHeaders: 'draft-8', legacyHeaders: false,
+  message: { error: 'Quota de tests atteint. Réessayez plus tard.' }
 });
 const proxyLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -385,7 +408,7 @@ function writeLocalStore(store, scope = currentStoreScope()) {
 function writeStore(store, scope = currentStoreScope()) {
   const normalized = normalizeBoundedStore(store, defaultStore());
   writeLocalStore(normalized, scope);
-  if (REMOTE_STORE.enabled) {
+  if (REMOTE_STORE.enabled && !SESSION_CONTEXT.getStore()?.redisUnavailable) {
     REMOTE_STORE.persist(normalized, scope.id).catch(error => console.warn('[STORE] Persistance distante impossible:', error.message));
   }
 }
@@ -394,15 +417,16 @@ function ensureRemoteStoreReady() {
   if (!REMOTE_STORE.enabled) return Promise.resolve();
   const scope = currentStoreScope();
   if (!REMOTE_HYDRATION_PROMISES.has(scope.id)) {
-    const hydration = REMOTE_STORE.load(scope.id)
+    const hydration = REMOTE_STORE.flush(scope.id).then(() => REMOTE_STORE.load(scope.id))
       .then(remotePayload => {
-        if (remotePayload) writeLocalStore({ ...defaultStore(), ...remotePayload }, scope);
+        if (remotePayload || IS_SESSION_SCOPED_STORE) writeLocalStore({ ...defaultStore(), ...remotePayload }, scope);
         else if (fs.existsSync(storePathForScope(scope))) return REMOTE_STORE.persist(readStore(scope), scope.id);
         return null;
       })
       .catch(error => {
         REMOTE_HYDRATION_PROMISES.delete(scope.id);
         console.warn('[STORE] Hydratation distante impossible, fallback local:', error.message);
+        return false;
       });
     REMOTE_HYDRATION_PROMISES.set(scope.id, hydration);
     if (REMOTE_HYDRATION_PROMISES.size > 100) {
@@ -422,16 +446,32 @@ function mutateStore(mutator) {
 }
 
 app.use('/api', async (req, res, next) => {
-  await ensureRemoteStoreReady();
   if (!REMOTE_STORE.enabled) return next();
+  if (req.path === '/proxy' || req.path === '/sources' || req.path === '/sources/adapters') return next();
   const scope = currentStoreScope();
+  const hydration = ensureRemoteStoreReady();
+  const ready = await hydration;
+  if (IS_SESSION_SCOPED_STORE && REMOTE_HYDRATION_PROMISES.get(scope.id) === hydration) {
+    REMOTE_HYDRATION_PROMISES.delete(scope.id);
+  }
+  if (ready === false) {
+    SESSION_CONTEXT.getStore().redisUnavailable = true;
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      return res.status(503).json({ error: 'Redis est indisponible. Modification non enregistrée.' });
+    }
+  }
   const originalJson = res.json.bind(res);
   let responseScheduled = false;
   res.json = body => {
     if (responseScheduled) return res;
     responseScheduled = true;
-    REMOTE_STORE.flush(scope.id).finally(() => {
-      if (!res.headersSent) originalJson(body);
+    REMOTE_STORE.flush(scope.id).then(saved => {
+      if (res.headersSent) return;
+      if (!saved && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && res.statusCode < 400) {
+        res.status(503);
+        return originalJson({ error: 'Échec de la sauvegarde Redis. Réessayez.' });
+      }
+      originalJson(body);
     });
     return res;
   };
@@ -516,6 +556,8 @@ function sourceLabel(source) {
 }
 
 function sourceDomain(sourceId) {
+  const catalog = CATALOG_APIS.get(sourceId);
+  if (catalog) return catalog.domain.replace(/^(?:www|api)\./, '');
   const domains = {
     duckduckgo: 'duckduckgo.com',
     bing: 'bing.com',
@@ -789,7 +831,6 @@ function dedupeBestMedia(items = []) {
 const PUBLIC_GET_CACHE = new Map();
 const PUBLIC_GET_CACHE_TTL_MS = 45 * 1000;
 const PUBLIC_GET_CACHE_MAX = 200;
-const SOURCE_RUNTIME_METRICS = new Map();
 
 function readPublicGetCache(cacheKey) {
   const entry = PUBLIC_GET_CACHE.get(cacheKey);
@@ -809,21 +850,22 @@ function writePublicGetCache(cacheKey, value) {
   PUBLIC_GET_CACHE.set(cacheKey, { value, expiresAt: Date.now() + PUBLIC_GET_CACHE_TTL_MS });
 }
 
-function recordSourceRuntimeMetric(sourceId, elapsedMs, statusObj = {}) {
-  const prev = SOURCE_RUNTIME_METRICS.get(sourceId) || { calls: 0, successes: 0, errors: 0, totalMs: 0 };
-  const calls = prev.calls + 1;
-  const ok = statusObj.success !== false && !statusObj.error;
-  const next = {
-    calls,
-    successes: prev.successes + (ok ? 1 : 0),
-    errors: prev.errors + (ok ? 0 : 1),
-    totalMs: prev.totalMs + Math.max(0, Number(elapsedMs) || 0),
-    avgMs: Math.round((prev.totalMs + Math.max(0, Number(elapsedMs) || 0)) / calls),
-    lastState: ok ? ((statusObj.imagesCount || 0) + (statusObj.videosCount || 0) > 0 ? 'healthy' : 'empty') : (statusObj.zeroReason === 'access_blocked' || statusObj.zeroReason === 'rate_limited' ? 'degraded' : 'error'),
-    lastError: statusObj.error || statusObj.zeroReason || '',
-    lastCheckedAt: new Date().toISOString()
+function storeSourceCheck(store, health, elapsedMs) {
+  const prior = store.sourceDiagnostics[health.sourceId]?.runtime || { calls: 0, successes: 0, hits: 0, totalMs: 0 };
+  const skipped = health.skipped || /^missing_(credentials|configuration)$/.test(health.zeroReason);
+  const ok = health.success === true && !health.error && !['access_blocked', 'rate_limited', 'request_failed'].includes(health.zeroReason);
+  const calls = prior.calls + (skipped ? 0 : 1);
+  const successes = prior.successes + Number(!skipped && ok);
+  const hits = prior.hits + Number(!skipped && ok && (health.imagesCount > 0 || health.videosCount > 0));
+  const totalMs = prior.totalMs + (skipped ? 0 : Math.max(0, Number(elapsedMs) || 0));
+  const runtime = {
+    calls, successes, hits, errors: calls - successes, totalMs,
+    avgMs: calls ? Math.round(totalMs / calls) : null,
+    successRate: calls ? Math.round(100 * successes / calls) : null,
+    hitRate: calls ? Math.round(100 * hits / calls) : null
   };
-  SOURCE_RUNTIME_METRICS.set(sourceId, next);
+  store.sourceDiagnostics[health.sourceId] = { ...health, runtime };
+  return runtime;
 }
 
 const PUBLIC_REQUEST_HEADERS = {
@@ -843,6 +885,7 @@ async function requestPublicUrl(rawUrl, options = {}) {
         timeout: options.timeout || 14000,
         responseType: options.responseType || 'text',
         maxRedirects: 0,
+        decompress: options.responseType !== 'stream',
         maxContentLength: options.maxContentLength || MAX_HTML_BYTES,
         maxBodyLength: options.maxBodyLength || options.maxContentLength || MAX_HTML_BYTES,
         headers: {
@@ -854,6 +897,7 @@ async function requestPublicUrl(rawUrl, options = {}) {
         validateStatus: status => status >= 200 && status < 504
       });
       if ((response.status === 429 || response.status === 503) && attempt < maxRetries) {
+        response.data?.destroy?.();
         const retryAfterSec = Number.parseFloat(String(response.headers?.['retry-after'] || ''));
         const delayMs = Number.isFinite(retryAfterSec)
           ? Math.min(Math.max(250, Math.round(retryAfterSec * 1000)), 1200)
@@ -867,6 +911,7 @@ async function requestPublicUrl(rawUrl, options = {}) {
       response.finalUrl = currentUrl;
       return response;
     }
+    response.data?.destroy?.();
     const location = response.headers.location;
     if (!location) throw new Error('Redirection sans destination');
     if (redirectCount === redirectLimit) throw new Error('Trop de redirections');
@@ -876,7 +921,9 @@ async function requestPublicUrl(rawUrl, options = {}) {
 }
 
 async function fetchText(url, options = {}) {
-  const canCache = !options.noCache && (!options.responseType || options.responseType === 'text');
+  const publicHeaders = Object.keys(options.headers || {}).every(key => /^(?:accept|user-agent|accept-language)$/i.test(key));
+  const canCache = publicHeaders && !/[?&](?:api_?key|key|token|access_token|client_id)=/i.test(url)
+    && !options.noCache && (!options.responseType || options.responseType === 'text');
   const cacheKey = canCache ? `${url}|${options.headers?.accept || ''}` : '';
   if (cacheKey) {
     const cached = readPublicGetCache(cacheKey);
@@ -1504,6 +1551,8 @@ function extractPublicAccountLinks(html, baseUrl, currentSourceId, limit = 20) {
 }
 
 function sourceSearchUrls(sourceId, query, options = {}) {
+  const catalog = CATALOG_APIS.get(sourceId);
+  if (catalog) return [catalog.searchUrl(query)];
   const encoded = encodeURIComponent(query);
   const username = /^@?[a-z0-9._-]+$/i.test(query) ? encodeURIComponent(query.replace(/^@/, '')) : '';
   const slugWords = String(query || '').trim().split(/\s+/).filter(Boolean);
@@ -2352,7 +2401,10 @@ async function scrapeDedicatedPublicSource(sourceId, query, options = {}) {
       }
     };
   }
-  const catalog = await runPublicCatalogSource(sourceId, query, options, {
+  const catalogSource = CATALOG_APIS.get(sourceId);
+  const runCatalog = catalogSource?.run || runPublicCatalogSource;
+  const catalog = await runCatalog(sourceId, query, options, {
+    userAgent: PUBLIC_REQUEST_HEADERS['user-agent'],
     fetchText,
     postJson,
     fetchPage,
@@ -2907,11 +2959,11 @@ async function scrapeImageSearchWithFallback(query, sources, options = {}) {
       images.push(...result.images);
       videos.push(...result.videos);
       status[sourceId] = result.status;
-      recordSourceRuntimeMetric(sourceId, Date.now() - startedAt, result.status);
+      status[sourceId].elapsedMs = Date.now() - startedAt;
     } catch (error) {
       const errStatus = { success: false, error: error.message, imagesCount: 0, videosCount: 0, zeroReason: error.status === 429 ? 'rate_limited' : 'request_failed' };
       status[sourceId] = errStatus;
-      recordSourceRuntimeMetric(sourceId, Date.now() - startedAt, errStatus);
+      status[sourceId].elapsedMs = Date.now() - startedAt;
     }
   });
 
@@ -2943,8 +2995,7 @@ async function scrapeImageSearchWithFallback(query, sources, options = {}) {
     store.sourceDiagnostics = store.sourceDiagnostics || {};
     Object.entries(status).forEach(([sourceId, sourceStatus]) => {
       const health = sourceHealthFromStatus(sourceId, sourceStatus);
-      SOURCE_HEALTH.set(sourceId, health);
-      store.sourceDiagnostics[sourceId] = health;
+      storeSourceCheck(store, health, sourceStatus.elapsedMs);
     });
   });
 
@@ -3527,9 +3578,9 @@ app.get('/api/health', (req, res) => {
     },
     storage: {
       mode: REMOTE_STORE.enabled ? 'upstash-redis-rest' : 'json',
-      persistent: REMOTE_STORE.enabled || !IS_VOLATILE_STORAGE,
+      persistent: REMOTE_STORE.enabled ? remoteStatus.state !== 'error' : !IS_VOLATILE_STORAGE,
       scope: scope.type === 'session' ? 'isolated-browser-session' : 'global-single-user',
-      warning: IS_VOLATILE_STORAGE && !REMOTE_STORE.enabled ? 'Stockage Vercel temporaire et isole par navigateur; configurez KV_REST_API_URL et KV_REST_API_TOKEN pour le rendre durable.' : null,
+      warning: remoteStatus.state === 'error' ? 'Redis est indisponible. Les modifications distantes sont suspendues.' : IS_VOLATILE_STORAGE && !REMOTE_STORE.enabled ? 'Stockage Vercel temporaire et isole par navigateur; configurez KV_REST_API_URL et KV_REST_API_TOKEN pour le rendre durable.' : null,
       remote: {
         ...remoteStatus,
         key: scope.type === 'session' ? `${process.env.MEDIAGATHERER_REMOTE_KEY || 'mediagatherer:store'}:session:<isolated>` : remoteStatus.key,
@@ -3566,7 +3617,7 @@ app.get('/api/storage/status', (req, res) => {
   const scope = currentStoreScope();
   const store = readStore();
   const remoteStatus = REMOTE_STORE.status(scope.id);
-  res.json({ mode: REMOTE_STORE.enabled ? 'upstash-redis-rest' : 'json', persistent: REMOTE_STORE.enabled || !IS_VOLATILE_STORAGE, volatile: IS_VOLATILE_STORAGE && !REMOTE_STORE.enabled, scope: scope.type === 'session' ? 'isolated-browser-session' : 'global-single-user', remote: {
+  res.json({ mode: REMOTE_STORE.enabled ? 'upstash-redis-rest' : 'json', persistent: REMOTE_STORE.enabled ? remoteStatus.state !== 'error' : !IS_VOLATILE_STORAGE, volatile: IS_VOLATILE_STORAGE && !REMOTE_STORE.enabled, scope: scope.type === 'session' ? 'isolated-browser-session' : 'global-single-user', remote: {
     ...remoteStatus,
     key: scope.type === 'session' ? `${process.env.MEDIAGATHERER_REMOTE_KEY || 'mediagatherer:store'}:session:<isolated>` : remoteStatus.key,
     scope: scope.type
@@ -3579,12 +3630,17 @@ app.get('/api/storage/status', (req, res) => {
   } });
 });
 
+function searchSourceIds(value = 'duckduckgo') {
+  return uniq(String(value).split(',')).filter(source => Object.hasOwn(SOURCE_META, source));
+}
+
 app.get('/api/search', searchLimiter, async (req, res) => {
   const query = String(req.query.q || '').trim();
   if (!query) return res.status(400).json({ error: 'Parametre q requis' });
   if (query.length > 160) return res.status(400).json({ error: 'Requete trop longue' });
-  const selectedSourceIds = uniq(String(req.query.sources || 'duckduckgo').split(',')).filter(source => SOURCE_META[source]);
-  const sources = selectedSourceIds.join(',') || 'duckduckgo';
+  const selectedSourceIds = searchSourceIds(req.query.sources);
+  if (!selectedSourceIds.length) return res.status(400).json({ error: 'Sélectionnez une source valide.' });
+  const sources = selectedSourceIds.join(',');
   const safeRequested = String(req.query.safe || 'true') !== 'false';
   const adultGuard = adultSearchGuard({ safe: safeRequested, selectedSources: selectedSourceIds, nsfwSources: NSFW_SOURCES, adultConfirmed: String(req.query.adultConfirmed || 'false') === 'true' });
   if (!adultGuard.allowed) return res.status(403).json({ error: adultGuard.reason, code: 'adult_confirmation_required' });
@@ -3601,7 +3657,8 @@ app.get('/api/search', searchLimiter, async (req, res) => {
   const recordHistory = req.query.record !== 'false';
   const store = readStore();
   const cached = store.cache?.[cacheKey];
-  if (!req.query.fresh && cached && Date.now() - cached.createdAt < CACHE_TTL_MS) {
+  const allSuccessful = result => sources.split(',').every(id => result?.status?.[id]?.success === true && !result.status[id].skipped);
+  if (!req.query.fresh && allSuccessful(cached?.payload) && Date.now() - cached.createdAt < CACHE_TTL_MS) {
     let historyEntry = null;
     if (recordHistory) {
       historyEntry = { id: makeId('hist'), query, sources: sources.split(','), createdAt: new Date().toISOString(), imagesCount: cached.payload.images.length, videosCount: cached.payload.videos.length, options, cached: true };
@@ -3633,7 +3690,8 @@ app.get('/api/search', searchLimiter, async (req, res) => {
   filterMediaKind(payload, options.mediaKind);
   let historyEntry = null;
   mutateStore(latestStore => {
-    latestStore.cache[cacheKey] = { key: cacheKey, createdAt: Date.now(), query, sources, options, payload };
+    // A temporary outage or missing API key must never be replayed as a 24-hour empty result.
+    if (allSuccessful(payload)) latestStore.cache[cacheKey] = { key: cacheKey, createdAt: Date.now(), query, sources, options, payload };
     if (recordHistory) {
       historyEntry = { id: makeId('hist'), query, sources: sources.split(','), createdAt: new Date().toISOString(), imagesCount: payload.images.length, videosCount: payload.videos.length, options };
       latestStore.history.unshift(historyEntry);
@@ -4025,6 +4083,8 @@ app.get('/api/account/scrape', searchLimiter, async (req, res) => {
 
 app.get('/api/proxy', proxyLimiter, async (req, res) => {
   try {
+    const resume = resumeHeaders(req.headers, MAX_PROXY_BYTES);
+    if (!resume) return res.status(416).json({ error: 'Plage d’octets invalide' });
     const upstream = await requestPublicUrl(req.query.url, {
       responseType: 'stream',
       timeout: 18000,
@@ -4032,10 +4092,14 @@ app.get('/api/proxy', proxyLimiter, async (req, res) => {
       maxContentLength: MAX_PROXY_BYTES,
       maxBodyLength: MAX_PROXY_BYTES,
       headers: {
+        ...resume,
         accept: 'image/avif,image/webp,image/apng,image/*,video/*,*/*;q=0.8'
       }
     });
-    if (upstream.status >= 400) return res.status(upstream.status).json({ error: `Media distant HTTP ${upstream.status}` });
+    if (upstream.status >= 400) {
+      upstream.data.destroy();
+      return res.status(upstream.status).json({ error: `Media distant HTTP ${upstream.status}` });
+    }
     const contentType = String(upstream.headers['content-type'] || 'application/octet-stream').toLowerCase();
     const requestedUrl = String(req.query.url || '');
     const octetStreamLooksLikeMedia = contentType === 'application/octet-stream' && /\.(?:avif|gif|jpe?g|png|webp|bmp|mp4|m4v|mov|webm|ogv)(?:[?#]|$)/i.test(requestedUrl);
@@ -4043,15 +4107,16 @@ app.get('/api/proxy', proxyLimiter, async (req, res) => {
       upstream.data.destroy();
       return res.status(415).json({ error: 'Type media non supporte' });
     }
-    const announcedBytes = Number(upstream.headers['content-length'] || 0);
-    if (announcedBytes > MAX_PROXY_BYTES) {
+    const { error, headers, maxBytes } = rangeResponse(resume, upstream, MAX_PROXY_BYTES);
+    if (error) {
       upstream.data.destroy();
-      return res.status(413).json({ error: 'Media trop volumineux' });
+      return res.status(error).json({ error: error === 413 ? 'Média trop volumineux' : 'Plage distante incohérente' });
     }
-    const maxBytes = MAX_PROXY_BYTES;
+    res.status(upstream.status).set(headers);
+    res.on('close', () => upstream.data.destroy());
     let bytes = 0;
     res.setHeader('content-type', contentType);
-    res.setHeader('cache-control', 'public, max-age=86400');
+    res.setHeader('cache-control', upstream.status === 206 ? 'private, no-store' : 'private, max-age=86400');
     upstream.data.on('data', chunk => {
       bytes += chunk.length;
       if (bytes > maxBytes) {
@@ -4060,7 +4125,7 @@ app.get('/api/proxy', proxyLimiter, async (req, res) => {
       }
     });
     upstream.data.on('error', error => {
-      if (!res.headersSent) res.status(502).json({ error: error.message });
+      res.destroy(error);
     });
     upstream.data.pipe(res);
   } catch (error) {
@@ -4069,27 +4134,27 @@ app.get('/api/proxy', proxyLimiter, async (req, res) => {
 });
 
 const CONNECTION_PROVIDERS = {
-  youtube: { label: 'YouTube Data API', env: ['YOUTUBE_API_KEY'], unlocks: 'Recherche officielle de videos publiques', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  flickr: { label: 'Flickr API', env: ['FLICKR_API_KEY'], unlocks: 'Recherche officielle de photos publiques', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  google: { label: 'Google Programmable Search', env: ['GOOGLE_API_KEY'], unlocks: 'Recherche Google Images officielle avec moteur CX preconfigure', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }, { name: 'cx', label: 'Search CX', type: 'text', required: false, defaultValue: DEFAULT_GOOGLE_CX }] },
-  brave: { label: 'Brave Search API', env: ['BRAVE_API_KEY'], unlocks: 'Recherche Brave Images officielle', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  tmdb: { label: 'TMDB API', env: ['TMDB_API_KEY'], unlocks: 'Profils, noms et portraits publics TMDB', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  imgur: { label: 'Imgur API', env: ['IMGUR_CLIENT_ID'], unlocks: 'Galeries publiques Imgur', fields: [{ name: 'clientId', label: 'Client ID', type: 'password', required: true }] },
-  tumblr: { label: 'Tumblr API', env: ['TUMBLR_API_KEY'], unlocks: 'Posts et medias publics Tumblr', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  twitch: { label: 'Twitch Helix', env: ['TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET'], unlocks: 'Comptes et clips publics Twitch via app auth', fields: [{ name: 'clientId', label: 'Client ID', type: 'password', required: true }, { name: 'clientSecret', label: 'Client secret', type: 'password', required: true }] },
-  mastodon: { label: 'Mastodon', env: ['MASTODON_ACCESS_TOKEN'], unlocks: 'Recherche de comptes et medias publics selon l instance', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: true }, { name: 'accessToken', label: 'Access token personnel', type: 'password', required: false }] },
-  peertube: { label: 'PeerTube', env: ['PEERTUBE_INSTANCE'], unlocks: 'Recherche video sur une instance PeerTube', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: true }] },
-  searxng: { label: 'SearXNG', env: ['SEARXNG_INSTANCE'], unlocks: 'Metarecherche images et videos via votre instance JSON', fields: [{ name: 'instance', label: 'Instance SearXNG', type: 'text', required: true }] },
-  lemmy: { label: 'Lemmy', env: ['LEMMY_INSTANCE'], unlocks: 'Posts, comptes et medias publics federes', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: false, defaultValue: 'https://lemmy.world' }, { name: 'accessToken', label: 'Access token personnel', type: 'password', required: false }] },
-  pixelfed: { label: 'Pixelfed', env: ['PIXELFED_INSTANCE'], unlocks: 'Profils et medias photo publics federes', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: false, defaultValue: 'https://pixelfed.social' }, { name: 'accessToken', label: 'Access token personnel', type: 'password', required: false }] },
-  github: { label: 'GitHub', env: ['GITHUB_TOKEN'], unlocks: 'Profils, avatars et alias publics avec quotas ameliores', fields: [{ name: 'token', label: 'Personal access token', type: 'password', required: false }] },
-  podcastindex: { label: 'Podcast Index', env: ['PODCAST_INDEX_API_KEY', 'PODCAST_INDEX_API_SECRET'], unlocks: 'Recherche de podcasts et illustrations publiques', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }, { name: 'apiSecret', label: 'API secret', type: 'password', required: true }] },
-  pexels: { label: 'Pexels API', env: ['PEXELS_API_KEY'], unlocks: 'Photos et videos Pexels en haute resolution', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  giphy: { label: 'GIPHY API', env: ['GIPHY_API_KEY'], unlocks: 'GIF et images animees publiques', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: true }] },
-  gelbooru: { label: 'Gelbooru DAPI', env: ['GELBOORU_API_KEY', 'GELBOORU_USER_ID'], unlocks: 'Quotas DAPI personnels pour les illustrations 18+', fields: [{ name: 'apiKey', label: 'API key', type: 'password', required: false }, { name: 'userId', label: 'User ID', type: 'password', required: false }] },
-  danbooru: { label: 'Danbooru API', env: ['DANBOORU_LOGIN', 'DANBOORU_API_KEY'], unlocks: 'Quotas personnels pour les illustrations 18+', fields: [{ name: 'login', label: 'Login', type: 'text', required: false }, { name: 'apiKey', label: 'API key', type: 'password', required: false }] },
-  stashdb: { label: 'StashDB GraphQL', env: ['STASHDB_API_KEY'], unlocks: 'Metadonnees et alias avec votre propre cle StashDB', fields: [{ name: 'apiKey', label: 'API key personnelle', type: 'password', required: true }] },
-  telegram: { label: 'Telegram MTProto (optionnel)', env: [], unlocks: 'Le canal Web public fonctionne sans connexion. Une session MTProto personnelle pour les contenus non publics ou restreints n est pas integree.', fields: [], available: false }
+  youtube: { label: 'YouTube Data API', env: ['YOUTUBE_API_KEY'], unlocks: 'Recherchez des vidéos publiques via l’API officielle de YouTube.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  flickr: { label: 'Flickr API', env: ['FLICKR_API_KEY'], unlocks: 'Recherchez des photos publiques via l’API officielle de Flickr.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  google: { label: 'Google Programmable Search', env: ['GOOGLE_API_KEY'], unlocks: 'Recherchez des images avec le moteur Google préconfiguré ou indiquez votre propre identifiant CX.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }, { name: 'cx', label: 'Identifiant du moteur (CX)', type: 'text', required: false, defaultValue: DEFAULT_GOOGLE_CX }] },
+  brave: { label: 'Brave Search API', env: ['BRAVE_API_KEY'], unlocks: 'Recherchez des images via l’API officielle de Brave.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  tmdb: { label: 'TMDB API', env: ['TMDB_API_KEY'], unlocks: 'Consultez les noms, portraits et profils publics de TMDB.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  imgur: { label: 'Imgur API', env: ['IMGUR_CLIENT_ID'], unlocks: 'Parcourez les galeries publiques d’Imgur.', fields: [{ name: 'clientId', label: 'Identifiant client', type: 'password', required: true }] },
+  tumblr: { label: 'Tumblr API', env: ['TUMBLR_API_KEY'], unlocks: 'Trouvez des publications et des médias publics sur Tumblr.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  twitch: { label: 'Twitch Helix', env: ['TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET'], unlocks: 'Recherchez des comptes et des clips publics avec votre application Twitch.', fields: [{ name: 'clientId', label: 'Identifiant client', type: 'password', required: true }, { name: 'clientSecret', label: 'Secret client', type: 'password', required: true }] },
+  mastodon: { label: 'Mastodon', env: ['MASTODON_ACCESS_TOKEN'], unlocks: 'Recherchez des comptes et des médias publics sur votre instance Mastodon.', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: true }, { name: 'accessToken', label: 'Jeton d’accès personnel', type: 'password', required: false }] },
+  peertube: { label: 'PeerTube', env: ['PEERTUBE_INSTANCE'], unlocks: 'Trouvez des vidéos sur votre instance PeerTube.', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: true }] },
+  searxng: { label: 'SearXNG', env: ['SEARXNG_INSTANCE'], unlocks: 'Recherchez des images et des vidéos via une instance SearXNG proposant le format JSON.', fields: [{ name: 'instance', label: 'Instance SearXNG', type: 'text', required: true }] },
+  lemmy: { label: 'Lemmy', env: ['LEMMY_INSTANCE'], unlocks: 'Parcourez les publications, comptes et médias publics du réseau Lemmy.', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: false, defaultValue: 'https://lemmy.world' }, { name: 'accessToken', label: 'Jeton d’accès personnel', type: 'password', required: false }] },
+  pixelfed: { label: 'Pixelfed', env: ['PIXELFED_INSTANCE'], unlocks: 'Explorez les profils et les photos publiques du réseau Pixelfed.', fields: [{ name: 'instance', label: 'Instance', type: 'text', required: false, defaultValue: 'https://pixelfed.social' }, { name: 'accessToken', label: 'Jeton d’accès personnel', type: 'password', required: false }] },
+  github: { label: 'GitHub', env: ['GITHUB_TOKEN'], unlocks: 'Profitez de quotas étendus pour les profils, avatars et alias publics.', fields: [{ name: 'token', label: 'Jeton d’accès personnel', type: 'password', required: false }] },
+  podcastindex: { label: 'Podcast Index', env: ['PODCAST_INDEX_API_KEY', 'PODCAST_INDEX_API_SECRET'], unlocks: 'Recherchez des podcasts et leurs illustrations publiques.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }, { name: 'apiSecret', label: 'Clé secrète', type: 'password', required: true }] },
+  pexels: { label: 'Pexels API', env: ['PEXELS_API_KEY'], unlocks: 'Explorez les photos et vidéos Pexels en haute résolution.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  giphy: { label: 'GIPHY API', env: ['GIPHY_API_KEY'], unlocks: 'Recherchez des GIF et des images animées publiques.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: true }] },
+  gelbooru: { label: 'Gelbooru DAPI', env: ['GELBOORU_API_KEY', 'GELBOORU_USER_ID'], unlocks: 'Utilisez vos quotas DAPI pour les illustrations réservées aux adultes.', fields: [{ name: 'apiKey', label: 'Clé API', type: 'password', required: false }, { name: 'userId', label: 'Identifiant utilisateur', type: 'password', required: false }] },
+  danbooru: { label: 'Danbooru API', env: ['DANBOORU_LOGIN', 'DANBOORU_API_KEY'], unlocks: 'Utilisez vos quotas personnels pour les illustrations réservées aux adultes.', fields: [{ name: 'login', label: 'Nom d’utilisateur', type: 'text', required: false }, { name: 'apiKey', label: 'Clé API', type: 'password', required: false }] },
+  stashdb: { label: 'StashDB GraphQL', env: ['STASHDB_API_KEY'], unlocks: 'Consultez les métadonnées et les alias avec votre propre clé StashDB.', fields: [{ name: 'apiKey', label: 'Clé API personnelle', type: 'password', required: true }] },
+  telegram: { label: 'Telegram MTProto (optionnel)', env: [], unlocks: 'Les canaux Web publics sont accessibles sans connexion. Les sessions MTProto ne sont pas prises en charge.', fields: [], available: false }
 };
 
 function providerConfigured(id, definition) {
@@ -4311,6 +4376,7 @@ app.delete('/api/collection/:id', (req, res) => {
 });
 
 app.use('/api/monitors', createMonitorRouter({
+  storeScope: currentStoreScope,
   readStore,
   mutateStore,
   makeId,
@@ -4321,7 +4387,10 @@ app.use('/api/monitors', createMonitorRouter({
 }));
 
 app.get('/api/sources', (req, res) => res.json({
-  sources: Object.values(SOURCE_META).map(source => ({ ...source, canary: sourceCanary(source) }))
+  sources: Object.values(SOURCE_META).map(source => {
+    const { authRequired, configured } = sourceAdapterContract(source);
+    return { ...source, authRequired, configured, canary: sourceCanary(source), newCatalog: CATALOG_APIS.has(source.id) };
+  })
 }));
 app.get('/api/sources/diagnostics', (req, res) => {
   const diagnostics = readStore().sourceDiagnostics || {};
@@ -4331,21 +4400,25 @@ app.get('/api/sources/diagnostics', (req, res) => {
     state: diagnostics[source.id]?.state || 'untested',
     lastTest: diagnostics[source.id]?.lastTest || null,
     diagnostics: diagnostics[source.id] || null,
-    runtime: SOURCE_RUNTIME_METRICS.get(source.id) || null
+    runtime: diagnostics[source.id]?.runtime || null
   })) });
 });
 app.get('/api/sources/health', (req, res) => {
   const diagnostics = readStore().sourceDiagnostics || {};
   const health = {};
   Object.values(SOURCE_META).forEach(source => {
-    const runtime = SOURCE_RUNTIME_METRICS.get(source.id);
     const stored = diagnostics[source.id];
+    const runtime = stored?.runtime;
     health[source.id] = {
-      state: runtime?.lastState || stored?.state || 'untested',
+      state: stored?.state || 'untested',
       avgMs: runtime?.avgMs ?? null,
       calls: runtime?.calls || 0,
-      lastCheckedAt: runtime?.lastCheckedAt || stored?.lastTest || null,
-      lastError: runtime?.lastError || stored?.error || ''
+      successes: runtime?.successes || 0,
+      hits: runtime?.hits || 0,
+      successRate: runtime?.successRate ?? null,
+      hitRate: runtime?.hitRate ?? null,
+      lastCheckedAt: stored?.lastTest || null,
+      lastError: stored?.error || stored?.zeroReason || ''
     };
   });
   res.json({ ok: true, count: Object.keys(health).length, cacheEntries: PUBLIC_GET_CACHE.size, health });
@@ -4354,6 +4427,7 @@ app.get('/api/sources/health', (req, res) => {
 function sourceAdapterContract(source) {
   const crawlAdapter = SOURCE_CRAWL_ADAPTERS[source.id];
   const dedicatedAdapters = new Set([
+    ...CATALOG_APIS.keys(),
     'duckduckgo', 'bing', 'google', 'brave', 'flickr', 'wikimedia', 'youtube', 'reddit', 'wayback', 'dailymotion',
     'telegram',
     'wikidata', 'tmdb', 'openverse', 'internetarchive', 'arquivo', 'imgur', 'peertube', 'bluesky', 'mastodon',
@@ -4414,18 +4488,19 @@ function sourceAdapterContract(source) {
 app.get('/api/sources/adapters', (req, res) => res.json({
   adapters: Object.values(SOURCE_META).map(sourceAdapterContract)
 }));
-app.get('/api/sources/:id/test', async (req, res) => {
+app.get('/api/sources/:id/test', probeLimiter, async (req, res) => {
   const sourceId = String(req.params.id || '').toLowerCase();
-  if (!SOURCE_META[sourceId]) return res.status(404).json({ error: 'source inconnue' });
+  if (!Object.hasOwn(SOURCE_META, sourceId)) return res.status(404).json({ error: 'source inconnue' });
   const canary = sourceCanary(SOURCE_META[sourceId]);
   const query = String(req.query.q || canary?.query || '').trim();
-  if (!query) return res.status(400).json({ error: 'parametre q ou canari requis' });
+  if (!query || query.length > 160) return res.status(400).json({ error: 'Terme de test requis, 160 caractères maximum.' });
   if (SOURCE_META[sourceId].nsfw && String(req.query.safe || 'true') !== 'false') {
     return res.status(400).json({ error: 'safe=false requis pour tester une source NSFW publique' });
   }
   if (SOURCE_META[sourceId].nsfw && String(req.query.adultConfirmed || 'false') !== 'true') {
     return res.status(403).json({ error: 'Confirmation 18+ requise', code: 'adult_confirmation_required' });
   }
+  const startedAt = Date.now();
   try {
     const requestedTimeout = Number(req.query.timeout) || 9000;
     const testOptions = {
@@ -4451,11 +4526,12 @@ app.get('/api/sources/:id/test', async (req, res) => {
       videosCount: retainedVideos.length
     };
     const health = sourceHealthFromStatus(sourceId, retainedStatus);
-    mutateStore(store => {
+    const runtime = mutateStore(store => {
       store.sourceDiagnostics = store.sourceDiagnostics || {};
-      store.sourceDiagnostics[sourceId] = health;
+      return storeSourceCheck(store, health, Date.now() - startedAt);
     });
     res.json({
+      runtime,
       source: SOURCE_META[sourceId],
       query,
       canary,
@@ -4474,11 +4550,11 @@ app.get('/api/sources/:id/test', async (req, res) => {
     });
   } catch (error) {
     const health = sourceHealthFromStatus(sourceId, { success: false, error: error.message, imagesCount: 0, videosCount: 0, zeroReason: error.status === 429 ? 'rate_limited' : 'request_failed' });
-    mutateStore(store => {
+    const runtime = mutateStore(store => {
       store.sourceDiagnostics = store.sourceDiagnostics || {};
-      store.sourceDiagnostics[sourceId] = health;
+      return storeSourceCheck(store, health, Date.now() - startedAt);
     });
-    res.status(502).json({ error: error.message, sourceId });
+    res.status(502).json({ error: error.message, sourceId, runtime });
   }
 });
 
@@ -4500,11 +4576,23 @@ app.get('/api/queue/status', (req, res) => {
   const queue = readStore().queue || [];
   res.json({ total: queue.length, pending: queue.filter(job => job.status === 'pending').length, running: queue.filter(job => job.status === 'running').length, done: queue.filter(job => job.status === 'done').length });
 });
+function parseSearchBatch(body) {
+  const input = body?.queries ?? (body?.query ? [body.query] : []);
+  if (!Array.isArray(input) || input.some(query => typeof query !== 'string' || query.trim().length > 160)) {
+    return { error: 'Chaque requête doit contenir au maximum 160 caractères.' };
+  }
+  const queries = uniq(input);
+  if (queries.length > 20) return { error: 'Un lot accepte au maximum 20 requêtes.' };
+  if (!queries.length) return { error: 'Au moins une requête est requise.' };
+  const sources = searchSourceIds(body?.sources);
+  if (!sources.length) return { error: 'Sélectionnez une source valide.' };
+  return { queries, sources };
+}
+
 app.get('/api/queue/jobs', (req, res) => res.json({ jobs: readStore().queue || [] }));
 app.post('/api/queue/jobs', (req, res) => {
-  const queries = uniq(req.body?.queries || (req.body?.query ? [req.body.query] : [])).slice(0, 20);
-  if (!queries.length) return res.status(400).json({ error: 'Au moins une requete est requise' });
-  const jobSources = uniq(String(req.body?.sources || 'duckduckgo').split(',')).filter(source => SOURCE_META[source]);
+  const { queries, sources: jobSources, error } = parseSearchBatch(req.body);
+  if (error) return res.status(400).json({ error });
   const safe = req.body?.safe !== false;
   const adultGuard = adultSearchGuard({ safe, selectedSources: jobSources, nsfwSources: NSFW_SOURCES, adultConfirmed: req.body?.adultConfirmed === true });
   if (!adultGuard.allowed) return res.status(403).json({ error: adultGuard.reason, code: 'adult_confirmation_required' });
@@ -4513,7 +4601,9 @@ app.post('/api/queue/jobs', (req, res) => {
     status: 'pending',
     createdAt: new Date().toISOString(),
     queries,
-    sources: jobSources.join(',') || 'duckduckgo',
+    sources: jobSources.join(','),
+    size: ['Small', 'Medium', 'Large', 'Wallpaper'].includes(req.body?.size) ? req.body.size : '',
+    type: ['photo', 'gif'].includes(req.body?.type) ? req.body.type : '',
     safe,
     adultConfirmed: adultGuard.adultConfirmed,
     media: req.body?.media || 'both',
@@ -4526,6 +4616,8 @@ app.post('/api/queue/jobs', (req, res) => {
   mutateStore(store => store.queue.unshift(job));
   res.json(job);
 });
+
+const queueSteps = new Set();
 
 async function processQueueJob(jobId, maxItems = 1) {
   let job = readStore().queue.find(item => item.id === jobId);
@@ -4540,7 +4632,11 @@ async function processQueueJob(jobId, maxItems = 1) {
     if (!job || ['paused', 'cancelled'].includes(job.status)) break;
     const query = job.queries[index];
     try {
-      const payload = await scrapeImageSearchWithFallback(query, job.sources, { safe: job.safe, adultConfirmed: job.adultConfirmed === true, mediaKind: job.media, matchMode: job.mode, riskMode: 'cautious' });
+      const payload = await scrapeImageSearchWithFallback(query, job.sources, { safe: job.safe, adultConfirmed: job.adultConfirmed === true, mediaKind: job.media, matchMode: job.mode, size: job.size, type: job.type, riskMode: 'cautious' });
+      const statuses = Object.values(payload.status || {});
+      if (statuses.length && statuses.every(status => !status.success)) {
+        throw new Error(statuses[0].error || statuses[0].note || 'Toutes les sources sont indisponibles.');
+      }
       filterMediaKind(payload, job.media);
       mutateStore(store => {
         store.queue = store.queue.map(item => item.id === jobId ? {
@@ -4584,7 +4680,15 @@ app.post('/api/queue/jobs/:id/:action', async (req, res) => {
   const existing = readStore().queue.find(job => job.id === req.params.id);
   if (!existing) return res.status(404).json({ error: 'Job introuvable' });
   if (['start', 'resume', 'retry-errors'].includes(req.params.action)) {
+    const key = currentStoreScope().id + ':' + existing.id;
+    if (queueSteps.has(key)) {
+      return res.status(409).json({ code: 'job_busy', error: 'Ce lot est déjà en cours de traitement.' });
+    }
+    if (existing.status === 'cancelled' || (existing.status === 'done' && req.params.action !== 'retry-errors')) {
+      return res.json({ ok: true, job: existing });
+    }
     if (req.params.action === 'retry-errors') {
+      if (existing.status !== 'done') return res.status(409).json({ error: 'Terminez le lot avant de relancer les erreurs.' });
       const failedQueries = uniq((existing.errors || []).map(error => error.query));
       if (!failedQueries.length) return res.json({ ok: true, job: existing, note: 'Aucune erreur a relancer' });
       mutateStore(store => {
@@ -4600,9 +4704,18 @@ app.post('/api/queue/jobs/:id/:action', async (req, res) => {
         } : job);
       });
     }
-    const job = await processQueueJob(req.params.id, req.body?.maxItems || 1);
-    return res.json({ ok: true, job });
+    queueSteps.add(key);
+    try {
+      const job = await processQueueJob(req.params.id, req.body?.maxItems || 1);
+      if (!job) return res.status(404).json({ error: 'Lot supprimé.' });
+      return res.json({ ok: true, job });
+    } catch (error) {
+      return res.status(error.status || 500).json({ error: error.message });
+    } finally {
+      queueSteps.delete(key);
+    }
   }
+  if (['done', 'cancelled'].includes(existing.status)) return res.json({ ok: true, job: existing });
   const targetStatus = req.params.action === 'pause' ? 'paused' : 'cancelled';
   mutateStore(store => {
     store.queue = store.queue.map(job => job.id === req.params.id ? { ...job, status: targetStatus, updatedAt: new Date().toISOString() } : job);
@@ -4621,16 +4734,16 @@ app.post('/api/imports/batch', (req, res) => {
   const queries = uniq(text.split(/\r?\n|,|;/).map(line => line.trim())).slice(0, 500);
   res.json({ queries, count: queries.length });
 });
-app.post('/api/search/batch', async (req, res) => {
-  const queries = uniq(req.body.queries || []);
+app.post('/api/search/batch', searchLimiter, async (req, res) => {
+  const { queries, sources: selectedSourceIds, error } = parseSearchBatch(req.body);
+  if (error) return res.status(400).json({ error });
   if (req.body.dryRun) return res.json({ dryRun: true, queries });
-  const selectedSourceIds = uniq(String(req.body.sources || 'duckduckgo').split(',')).filter(source => SOURCE_META[source]);
   const safe = req.body.safe !== false;
   const adultGuard = adultSearchGuard({ safe, selectedSources: selectedSourceIds, nsfwSources: NSFW_SOURCES, adultConfirmed: req.body.adultConfirmed === true });
   if (!adultGuard.allowed) return res.status(403).json({ error: adultGuard.reason, code: 'adult_confirmation_required' });
   const results = [];
-  for (const query of queries.slice(0, 20)) {
-    results.push(await scrapeImageSearchWithFallback(query, selectedSourceIds.join(',') || 'duckduckgo', { safe, adultConfirmed: adultGuard.adultConfirmed }));
+  for (const query of queries) {
+    results.push(await scrapeImageSearchWithFallback(query, selectedSourceIds.join(','), { safe, adultConfirmed: adultGuard.adultConfirmed }));
   }
   res.json({ results });
 });

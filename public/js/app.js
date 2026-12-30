@@ -70,6 +70,7 @@ function searchSnapshotKey(config = {}) {
   const sources = [...(config.checkedSources || [])].map(String).sort();
   return JSON.stringify({
     query: normalizeSearchTerm(config.query),
+    ...(config.semantic ? { semantic: true } : {}),
     sources,
     safe: config.safeSearch !== false,
     adult: config.adultConfirmed === true,
@@ -185,7 +186,7 @@ async function restoreSearchSnapshot(config, options = {}) {
 
 const SOURCE_GROUPS = {
   normal: {
-    title: 'Sources normales',
+    title: 'Moteurs et catalogues',
     icon: 'image'
   },
   social: {
@@ -437,7 +438,7 @@ async function loadRuntimeStatus() {
       runtimeStatus.classList.toggle('warning', !persistent);
       runtimeStatus.querySelector('span:last-child').textContent = persistent
         ? 'Stockage durable actif'
-        : 'Stockage Vercel temporaire';
+        : data.storage?.remote?.state === 'error' ? 'Redis indisponible' : 'Stockage Vercel temporaire';
       runtimeStatus.title = data.storage?.warning || 'API et stockage disponibles';
     }
     return persistent;
@@ -468,6 +469,12 @@ btnClearConsole.addEventListener('click', () => {
 // APP TABS & API CONNECTIONS
 // ----------------------------------------------------
 function setActiveTab(tabName) {
+  document.body.dataset.view = tabName;
+  const flows = ['batch', 'history', 'monitors'];
+  document.querySelectorAll('.workflow-drawer').forEach(drawer => {
+    drawer.hidden = drawer.id !== tabName + '-view';
+    drawer.open = !drawer.hidden;
+  });
   appTabs.forEach(tab => {
     const isActive = tab.dataset.tab === tabName;
     tab.classList.toggle('active', isActive);
@@ -476,7 +483,9 @@ function setActiveTab(tabName) {
   });
 
   document.querySelectorAll('.workspace-section').forEach(section => {
-    section.classList.toggle('tab-hidden', tabName !== 'search');
+    const visible = section.matches('.workflow-dashboard') ? flows.includes(tabName)
+      : tabName === 'search' || (tabName === 'favorites' && section.matches('#stats-bar, #results-heading, #gallery-results, #stats-dashboard'));
+    section.classList.toggle('tab-hidden', !visible);
   });
   document.querySelectorAll('[data-app-view]').forEach(section => {
     const isActive = section.dataset.appView === tabName;
@@ -485,6 +494,13 @@ function setActiveTab(tabName) {
   });
 
   if (tabName !== 'search') stopAutoRefresh();
+  if (showingFavorites !== (tabName === 'favorites')) setShowingFavorites(tabName === 'favorites', { log: false });
+  if (location.hash.slice(1) !== tabName && (location.hash || tabName !== 'search')) {
+    history.pushState(null, '', '#' + tabName);
+  }
+  window.syncExplorer?.();
+  window.syncLibrary?.();
+  window.scrollTo(0, 0);
 }
 
 appTabs.forEach(tab => {
@@ -497,11 +513,11 @@ appTabs.forEach(tab => {
     }
   });
   tab.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const tabs = [...appTabs];
     const current = tabs.indexOf(tab);
-    const targetIndex = event.key === 'Home' ? 0 : (event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length);
+    const targetIndex = event.key === 'Home' ? 0 : (event.key === 'End' ? tabs.length - 1 : (current + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1) + tabs.length) % tabs.length);
     tabs[targetIndex].focus();
     tabs[targetIndex].click();
   });
@@ -634,65 +650,135 @@ btnWriteSessionLock?.addEventListener('click', () => {
   void lockWriteSession();
 });
 
+const providerSearch = document.getElementById('provider-search');
+const providerFilter = document.getElementById('provider-filter');
+const providerCount = document.getElementById('provider-count');
+const providersEmpty = document.getElementById('providers-empty');
+
+function filterConnections() {
+  const query = normalizeSearchTerm(providerSearch.value);
+  const cards = connectionsGrid.querySelectorAll('.connection-card');
+  if (!cards.length) return;
+  let visible = 0;
+  cards.forEach(card => {
+    const matches = (providerFilter.value === 'all' || card.dataset.state === providerFilter.value)
+      && card.dataset.search.includes(query);
+    card.classList.toggle('hidden', !matches);
+    if (matches) visible += 1;
+  });
+  providerCount.textContent = `${visible} sur ${cards.length} fournisseurs`;
+  providersEmpty.classList.toggle('hidden', visible !== 0);
+}
+
+providerSearch.addEventListener('input', filterConnections);
+providerFilter.addEventListener('change', filterConnections);
+document.getElementById('provider-reset').addEventListener('click', () => {
+  providerFilter.value = 'all';
+  providerSearch.value = '';
+  filterConnections();
+  providerSearch.focus();
+});
+
+async function fetchProviders() {
+  const response = await fetch(`${API_BASE}/api/connections/providers`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const data = await response.json();
+  return data.providers || [];
+}
+
 async function loadConnections() {
-  if (!connectionsGrid) return;
-  await loadWriteSessionStatus();
-  connectionsGrid.innerHTML = '<div class="connection-loading">Chargement des connexions...</div>';
+  if (connectionsGrid.getAttribute('aria-busy') === 'true') return;
+  connectionsGrid.setAttribute('aria-busy', 'true');
+  providersEmpty.classList.add('hidden');
+  providerCount.textContent = '';
+  connectionsGrid.innerHTML = '<div class="connection-loading" role="status">Chargement des connexions…</div>';
   try {
-    const response = await fetch(`${API_BASE}/api/connections/providers`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    renderConnections(data.providers || []);
-  } catch (error) {
-    connectionsGrid.innerHTML = `<div class="connection-error">Impossible de charger les connexions : ${escapeHtml(error.message)}</div>`;
+    const [providers] = await Promise.all([fetchProviders(), loadWriteSessionStatus()]);
+    renderConnections(providers);
+  } catch {
+    connectionsGrid.innerHTML = '<div class="connection-error" role="alert">La liste des fournisseurs est indisponible. <button class="btn btn-secondary btn-small" type="button">Réessayer</button></div>';
+    connectionsGrid.querySelector('button').addEventListener('click', loadConnections);
+  } finally {
+    connectionsGrid.setAttribute('aria-busy', 'false');
   }
 }
 
+function updateProviderState(card, configured, storage, available = true) {
+  const source = sourceCatalogById.get(card.dataset.provider);
+  if (source) {
+    source.configured = configured;
+    document.getElementById('src-' + source.id)?.closest('.source-chip')?.classList.toggle('needs-config', source.authRequired && !configured);
+  }
+  const state = card.querySelector('.connection-state');
+  card.dataset.configured = String(configured);
+  card.dataset.state = !available ? 'unavailable' : (configured ? 'configured' : 'idle');
+  card.classList.toggle('configured', configured);
+  state.className = `connection-state ${configured ? 'ok' : (available ? 'idle' : 'warning')}`;
+  state.textContent = !available ? 'Indisponible' : (configured ? 'Configuré' : 'À configurer');
+  const clear = card.querySelector('[data-action="clear"]');
+  if (clear) clear.classList.toggle('hidden', storage !== 'isolated-session-memory');
+  const note = card.querySelector('.provider-note');
+  if (note) note.textContent = storage === 'environment'
+    ? 'Le serveur fournit les identifiants. Vous pouvez les remplacer pour votre session.'
+    : 'Tester enregistre aussi les champs renseignés pour cette session.';
+}
+
 function renderConnections(providers) {
-  if (!connectionsGrid) return;
-  connectionsGrid.innerHTML = '';
+  connectionsGrid.replaceChildren();
+  if (!providers.length) {
+    connectionsGrid.textContent = 'Aucun fournisseur disponible.';
+    return;
+  }
   providers.forEach(provider => {
     const card = document.createElement('form');
-    card.className = `connection-card ${provider.configured ? 'configured' : ''}`;
+    card.className = 'connection-card';
     card.dataset.provider = provider.id;
-    card.dataset.configured = provider.configured ? 'true' : 'false';
+    const label = provider.label;
+    const description = provider.unlocks || '';
+    card.dataset.search = normalizeSearchTerm([label, provider.id, description].join(' '));
     const fieldsHtml = (provider.fields || []).map(field => {
       const presetValue = field.type === 'password' ? '' : String(field.defaultValue || '');
-      const placeholder = presetValue ? 'Moteur preconfigure' : (provider.configured ? 'Deja configure' : '');
       const requiredAttributes = field.required ? ' required aria-required="true"' : '';
       return `
         <label class="connection-field">
-          <span>${escapeHtml(field.label)}</span>
-          <input type="${field.type || 'text'}" name="${escapeHtml(field.name)}" value="${escapeHtml(presetValue)}" data-preset="${escapeHtml(presetValue)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off"${requiredAttributes}>
+          <span>${escapeHtml(field.label)}${field.required ? '' : ' (facultatif)'}</span>
+          <input type="${field.type === 'password' ? 'password' : 'text'}" name="${escapeHtml(field.name)}" value="${escapeHtml(presetValue)}" data-preset="${escapeHtml(presetValue)}" spellcheck="false" autocomplete="off"${requiredAttributes}>
         </label>
       `;
     }).join('');
 
     card.innerHTML = `
-      <div class="connection-card-header">
-        <div>
-          <h4>${escapeHtml(provider.label)}</h4>
-          <p>${escapeHtml(provider.unlocks || '')}</p>
+      <details>
+        <summary class="connection-card-header">
+          <span class="provider-emblem" aria-hidden="true">${escapeHtml(label[0])}</span>
+          <strong>${escapeHtml(label)}</strong>
+          <span class="connection-state"></span>
+          <i data-lucide="chevron-down"></i>
+        </summary>
+        <div class="provider-details">
+          <p>${escapeHtml(description)}</p>
+          ${provider.available === false ? '' : `
+          <div class="connection-fields">${fieldsHtml}</div>
+          <p class="provider-note"></p>
+          <div class="connection-actions">
+            <button type="submit" class="btn btn-primary btn-small"><i data-lucide="save"></i><span>Enregistrer</span></button>
+            <button type="button" class="btn btn-secondary btn-small" data-action="test"><i data-lucide="plug-zap"></i><span>Tester</span></button>
+            <button type="button" class="btn btn-secondary btn-small" data-action="clear"><i data-lucide="x"></i><span>Effacer</span></button>
+          </div>
+          <div class="connection-message" role="status"></div>`}
         </div>
-        <span class="connection-state ${provider.configured ? 'ok' : (provider.available === false ? 'warning' : 'idle')}">${provider.configured ? 'Configuré' : (provider.available === false ? 'Indisponible' : 'Non configuré')}</span>
-      </div>
-      <div class="connection-fields">${fieldsHtml}</div>
-      <div class="connection-actions">
-        <button type="submit" class="btn btn-primary btn-small" ${provider.available === false ? 'disabled' : ''}><i data-lucide="save"></i><span>Enregistrer</span></button>
-        <button type="button" class="btn btn-secondary btn-small" data-action="test" ${provider.available === false ? 'disabled' : ''}><i data-lucide="plug-zap"></i><span>Tester</span></button>
-        <button type="button" class="btn btn-secondary btn-small" data-action="clear" ${provider.available === false ? 'disabled' : ''}><i data-lucide="x"></i><span>Effacer</span></button>
-      </div>
-      <div class="connection-message"></div>
+      </details>
     `;
-
-    card.addEventListener('submit', (event) => {
+    updateProviderState(card, provider.configured, provider.storage, provider.available);
+    card.addEventListener('submit', event => {
       event.preventDefault();
-      saveConnection(provider.id, card);
+      if (provider.available !== false) void saveConnection(provider.id, card);
     });
-    card.querySelector('[data-action="test"]').addEventListener('click', () => testConnection(provider.id, card));
-    card.querySelector('[data-action="clear"]').addEventListener('click', () => clearConnection(provider.id, card));
+    card.querySelector('[data-action="test"]')?.addEventListener('click', () => testConnection(provider.id, card));
+    card.querySelector('[data-action="clear"]')?.addEventListener('click', () => clearConnection(provider.id, card));
     connectionsGrid.appendChild(card);
   });
+  filterConnections();
   lucide.createIcons();
 }
 
@@ -711,20 +797,28 @@ function setConnectionMessage(card, message, type = 'info') {
   messageEl.textContent = message;
 }
 
+function setProviderBusy(card, busy) {
+  card.setAttribute('aria-busy', String(busy));
+  card.querySelectorAll('button, input').forEach(control => { control.disabled = busy; });
+  if (busy) setConnectionMessage(card, 'Connexion en cours…');
+  else if (card.isConnected) {
+    // Conserver le retour de l’action à l’écran quand le fournisseur change de catégorie.
+    if (!card.classList.contains('hidden') && providerFilter.value !== 'all'
+        && providerFilter.value !== card.dataset.state) providerFilter.value = 'all';
+    filterConnections();
+  }
+}
+
 async function saveConnection(provider, card) {
   if (!card.reportValidity()) return;
+  setProviderBusy(card, true);
   try {
-    const data = await storeConnectionValues(provider, card);
-    card.dataset.configured = 'true';
-    card.classList.add('configured');
-    const state = card.querySelector('.connection-state');
-    if (state) {
-      state.className = 'connection-state ok';
-      state.textContent = 'Configuré';
-    }
-    setConnectionMessage(card, data.note || data.message || 'Configuration recue pour cette session serveur.', data.ok === false ? 'warning' : 'success');
+    await storeConnectionValues(provider, card);
+    setConnectionMessage(card, 'Identifiants enregistrés pour cette session.', 'success');
   } catch (error) {
     setConnectionMessage(card, error.message, 'error');
+  } finally {
+    setProviderBusy(card, false);
   }
 }
 
@@ -734,51 +828,51 @@ async function storeConnectionValues(provider, card) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(readConnectionForm(card))
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
+  const data = await response.json();
+  if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  card.reset();
+  updateProviderState(card, true, data.storage);
 }
 
 async function testConnection(provider, card) {
+  const inputs = [...card.querySelectorAll('input[name]')];
+  const hasEditedValues = inputs.some(input => input.value.trim() !== input.dataset.preset);
+  const needsSave = hasEditedValues || card.dataset.configured !== 'true';
+  if (needsSave && !card.reportValidity()) return;
+  const credentials = needsSave ? readConnectionForm(card) : {};
+  setProviderBusy(card, true);
   try {
-    const inputs = [...card.querySelectorAll('input[name]')];
-    const hasEditedValues = inputs.some(input => input.value.trim() && input.value.trim() !== String(input.dataset.preset || ''));
-    if (hasEditedValues || card.dataset.configured !== 'true') {
-      if (!card.reportValidity()) return;
-      await storeConnectionValues(provider, card);
-      card.dataset.configured = 'true';
-      card.classList.add('configured');
-    }
-    const credentials = readConnectionForm(card);
+    if (needsSave) await storeConnectionValues(provider, card);
     const response = await fetch(`${API_BASE}/api/connections/${encodeURIComponent(provider)}/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(credentials)
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || data.message || `HTTP ${response.status}`);
-    setConnectionMessage(card, data.message || data.note || 'Connexion valide.', 'success');
+    if (!response.ok || !data.ok) throw new Error(data.error || data.message || `HTTP ${response.status}`);
+    setConnectionMessage(card, 'Test réussi. Le fournisseur a répondu.', 'success');
   } catch (error) {
-    setConnectionMessage(card, error.message, 'error');
+    setConnectionMessage(card, `Échec du test. ${error.message}`, 'error');
+  } finally {
+    setProviderBusy(card, false);
   }
 }
 
 async function clearConnection(provider, card) {
+  setProviderBusy(card, true);
   try {
     const response = await fetch(`${API_BASE}/api/connections/${encodeURIComponent(provider)}`, { method: 'DELETE' });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    card.dataset.configured = 'false';
-    card.classList.remove('configured');
-    card.querySelectorAll('input[name]').forEach(input => { input.value = input.dataset.preset || ''; });
-    const state = card.querySelector('.connection-state');
-    if (state) {
-      state.className = 'connection-state idle';
-      state.textContent = 'Non configuré';
-    }
-    setConnectionMessage(card, data.note || data.message || 'Identifiants effaces pour cette session serveur.', 'info');
+    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    card.reset();
+    // Une configuration serveur peut prendre le relais après la suppression.
+    const current = (await fetchProviders()).find(item => item.id === provider);
+    updateProviderState(card, Boolean(current?.configured), current?.storage);
+    setConnectionMessage(card, 'Identifiants de session effacés.', 'success');
   } catch (error) {
     setConnectionMessage(card, error.message, 'error');
+  } finally {
+    setProviderBusy(card, false);
   }
 }
 
@@ -791,27 +885,36 @@ function getReverseUrl(engine, imageUrl) {
   return imageUrl;
 }
 
+const reverseUrlStatus = document.getElementById('reverse-url-status');
+const reverseLocalStatus = document.getElementById('reverse-local-status');
+
+function clearReverseUrlError() {
+  reverseUrlStatus.textContent = '';
+  reverseImageUrl.removeAttribute('aria-invalid');
+}
+
 function openReverseSearch(engine) {
-  const imageUrl = reverseImageUrl?.value?.trim();
-  if (!imageUrl) {
-    alert('Ajoutez une URL image pour la recherche inversée.');
+  const url = safeHttpUrl(reverseImageUrl.value);
+  const target = url ? new URL(url) : null;
+  if (!target || target.username || target.password || target.origin === location.origin) {
+    reverseUrlStatus.textContent = 'Saisissez un lien public HTTP ou HTTPS sans identifiants.';
+    reverseImageUrl.setAttribute('aria-invalid', 'true');
+    reverseImageUrl.focus();
     return;
   }
-  const publicImageUrl = safeHttpUrl(imageUrl);
-  if (!publicImageUrl) {
-    alert('Utilisez une URL publique HTTP(S) valide.');
-    return;
-  }
-  window.open(getReverseUrl(engine, publicImageUrl), '_blank', 'noopener,noreferrer');
+  clearReverseUrlError();
+  window.open(getReverseUrl(engine, url), '_blank', 'noopener,noreferrer');
 }
 
 function prepareReverseSearch(imageUrl) {
-  if (reverseImageUrl) reverseImageUrl.value = imageUrl || '';
+  clearReverseUrlError();
+  reverseImageUrl.value = imageUrl || '';
   closeLightbox(false);
   setActiveTab('reverse');
-  reverseImageUrl?.focus();
+  reverseImageUrl.focus();
 }
 
+reverseImageUrl.addEventListener('input', clearReverseUrlError);
 if (btnReverseGoogle) btnReverseGoogle.addEventListener('click', () => openReverseSearch('google'));
 if (btnReverseBing) btnReverseBing.addEventListener('click', () => openReverseSearch('bing'));
 if (btnReverseYandex) btnReverseYandex.addEventListener('click', () => openReverseSearch('yandex'));
@@ -901,88 +1004,156 @@ async function computeBlobDHash(blob) {
   return { hash: hash.toString(16).padStart(16, '0'), width, height };
 }
 
+let reverseAnalysisId = 0;
+
+function resetReverseAnalysis() {
+  reverseAnalysisId += 1;
+  reverseFileInput.value = '';
+  reverseLocalResult.classList.add('hidden');
+  reverseLocalPreview.removeAttribute('src');
+  document.getElementById('reverse-local-name').textContent = '';
+  reverseLocalMeta.replaceChildren();
+  reverseLocalMatches.replaceChildren();
+  reverseLocalStatus.textContent = '';
+  reverseLocalStatus.classList.remove('error');
+}
+
+function showReverseMatches(hash) {
+  const candidates = [...allImages, ...favorites].filter(item =>
+    !isVideoMediaItem(item) && /^[a-f0-9]{16}$/i.test(item.perceptualHash || '') && safeHttpUrl(item.url || item.link)
+  );
+  const pool = dedupeMedia(candidates);
+  const matches = pool
+    .map(item => ({ item, distance: perceptualHammingDistance(hash, item.perceptualHash) }))
+    .filter(({ distance }) => distance <= 12)
+    .sort((a, b) => a.distance - b.distance)
+    .slice(0, 8);
+
+  if (!matches.length) {
+    reverseLocalMatches.textContent = pool.length
+      ? `Aucune correspondance parmi les images comparées (${pool.length}).`
+      : 'Aucune image avec empreinte disponible. Lancez une recherche de photos pour alimenter la comparaison.';
+    return;
+  }
+  reverseLocalMatches.innerHTML = matches.map(({ item, distance }) => {
+    const href = safeHttpUrl(item.url || item.link);
+    const thumb = safeHttpUrl(item.thumbnail || item.url);
+    const similarity = Math.round(((64 - distance) / 64) * 100);
+    return `<a class="reverse-match-card" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">
+      ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      <span><strong>${similarity} % de similitude</strong><br>${escapeHtml((item.title || item.source || 'Média').slice(0, 42))}</span>
+    </a>`;
+  }).join('');
+}
+
 async function analyzeLocalReverseFile(file) {
-  if (!file || !String(file.type || '').startsWith('image/')) return;
+  resetReverseAnalysis();
+  const id = reverseAnalysisId;
+  if (!file?.type.startsWith('image/')) {
+    reverseLocalStatus.classList.add('error');
+    reverseLocalStatus.textContent = 'Ce fichier n’est pas une image. Essayez un fichier JPG, PNG ou WebP.';
+    return;
+  }
+  reverseLocalStatus.textContent = 'Analyse de l’image en cours…';
   try {
-    const [buffer, dhashInfo] = await Promise.all([file.arrayBuffer(), computeBlobDHash(file)]);
+    const [buffer, info] = await Promise.all([file.slice(0, 262144).arrayBuffer(), computeBlobDHash(file)]);
+    if (id !== reverseAnalysisId) return;
     const exif = readBasicJpegExif(buffer);
-    if (reverseLocalPreview) {
-      const objUrl = URL.createObjectURL(file);
-      reverseLocalPreview.onload = () => URL.revokeObjectURL(objUrl);
+    const objUrl = URL.createObjectURL(file);
+    try {
       reverseLocalPreview.src = objUrl;
+      await reverseLocalPreview.decode();
+    } finally {
+      URL.revokeObjectURL(objUrl);
     }
-    const metaPills = [
-      `Fichier : ${file.name}`,
-      `Dimensions : ${dhashInfo.width}×${dhashInfo.height}`,
-      `Taille : ${(file.size / 1024).toFixed(1)} Ko`,
-      `dHash : ${dhashInfo.hash}`
+    if (id !== reverseAnalysisId) return;
+    const properties = [
+      ['Dimensions', `${info.width} × ${info.height} px`],
+      ['Taille', `${(file.size / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Ko`],
+      ['Empreinte dHash', info.hash],
+      ['Appareil', [exif.make, exif.model].filter(Boolean).join(' ')],
+      ['Date EXIF', exif.dateTime]
     ];
-    if (exif.make || exif.model) metaPills.push(`Appareil : ${[exif.make, exif.model].filter(Boolean).join(' ')}`);
-    if (exif.dateTime) metaPills.push(`Date EXIF : ${exif.dateTime}`);
-    if (reverseLocalMeta) {
-      reverseLocalMeta.innerHTML = metaPills.map(text => `<span class="reverse-meta-pill">${escapeHtml(text)}</span>`).join('');
-    }
-    const pool = dedupeMedia([...allImages, ...favorites.filter(item => !isVideoMediaItem(item))]);
-    const matches = pool
-      .map(item => {
-        const dist = perceptualHammingDistance(dhashInfo.hash, item.perceptualHash);
-        if (!Number.isFinite(dist) || dist > 12) return null;
-        return { item, dist, similarity: Math.max(0, Math.round(((64 - dist) / 64) * 100)) };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, 8);
-    if (reverseLocalMatches) {
-      if (matches.length) {
-        reverseLocalMatches.innerHTML = matches.map(({ item, similarity }) => {
-          const href = safeHttpUrl(item.url || item.link);
-          const thumb = safeHttpUrl(item.thumbnail || item.url);
-          return `<a class="reverse-match-card" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">
-            ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
-            <span><strong>${similarity}% similaire</strong><br>${escapeHtml((item.title || item.source || 'Média').slice(0, 42))}</span>
-          </a>`;
-        }).join('');
-      } else {
-        reverseLocalMatches.innerHTML = '<span class="muted">Aucun doublon visuel proche détecté dans la session/favoris actuels (distance Hamming ≤ 12).</span>';
-      }
-    }
-    reverseLocalResult?.classList.remove('hidden');
-    addConsoleLog(`[REVERSE] Image locale analysée (${dhashInfo.width}×${dhashInfo.height}, dHash ${dhashInfo.hash}, ${matches.length} correspondance(s) locale(s)).`, 'success');
-  } catch (error) {
-    addConsoleLog(`[REVERSE] Impossible d'analyser l'image locale : ${error.message}`, 'error');
+    document.getElementById('reverse-local-name').textContent = file.name || 'Image collée';
+    reverseLocalMeta.innerHTML = properties.filter(([, value]) => value)
+      .map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
+    showReverseMatches(info.hash);
+    reverseLocalResult.classList.remove('hidden');
+    reverseLocalStatus.textContent = 'Analyse terminée. Résultats ci-dessous.';
+    reverseLocalResult.scrollIntoView({ block: 'nearest' });
+  } catch {
+    if (id !== reverseAnalysisId) return;
+    reverseLocalStatus.classList.add('error');
+    reverseLocalStatus.textContent = 'Image illisible. Essayez une autre image au format JPG, PNG ou WebP.';
   }
 }
 
-if (reverseDropZone && reverseFileInput) {
-  reverseDropZone.addEventListener('click', () => reverseFileInput.click());
-  reverseDropZone.addEventListener('keydown', event => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      reverseFileInput.click();
-    }
-  });
-  reverseDropZone.addEventListener('dragover', event => {
-    event.preventDefault();
-    reverseDropZone.classList.add('drag-over');
-  });
-  reverseDropZone.addEventListener('dragleave', () => reverseDropZone.classList.remove('drag-over'));
-  reverseDropZone.addEventListener('drop', event => {
-    event.preventDefault();
-    reverseDropZone.classList.remove('drag-over');
-    const file = event.dataTransfer?.files?.[0];
-    if (file) void analyzeLocalReverseFile(file);
-  });
-  reverseFileInput.addEventListener('change', () => {
-    const file = reverseFileInput.files?.[0];
-    if (file) void analyzeLocalReverseFile(file);
-  });
-}
+document.getElementById('reverse-local-clear').addEventListener('click', () => {
+  resetReverseAnalysis();
+  reverseDropZone.focus();
+});
+reverseDropZone.addEventListener('click', () => reverseFileInput.click());
+reverseDropZone.addEventListener('dragover', event => {
+  event.preventDefault();
+  reverseDropZone.classList.add('drag-over');
+});
+reverseDropZone.addEventListener('dragleave', () => reverseDropZone.classList.remove('drag-over'));
+reverseDropZone.addEventListener('drop', event => {
+  event.preventDefault();
+  reverseDropZone.classList.remove('drag-over');
+  void analyzeLocalReverseFile(event.dataTransfer?.files?.[0]);
+});
+reverseFileInput.addEventListener('change', () => {
+  const file = reverseFileInput.files?.[0];
+  if (file) void analyzeLocalReverseFile(file);
+});
+document.addEventListener('paste', event => {
+  if (!reverseSection.getClientRects().length || event.defaultPrevented) return;
+  const image = [...(event.clipboardData?.files || [])].find(file => file.type.startsWith('image/'));
+  if (!image) return;
+  event.preventDefault();
+  void analyzeLocalReverseFile(image);
+});
 
 // ----------------------------------------------------
 // PERSON FINDER
 // ----------------------------------------------------
 function splitPersonLines(value) {
   return [...new Set(String(value || '').split(/\r?\n|,|;/).map(item => item.trim()).filter(Boolean))];
+}
+
+const personFilter = document.getElementById('person-filter');
+const personFormError = document.getElementById('person-form-error');
+const personNotice = document.getElementById('person-notice');
+const personMain = personSection.querySelector('.person-main');
+const btnPersonNew = document.getElementById('btn-person-new');
+const personAdvanced = document.getElementById('person-advanced');
+const personPlanDrawer = document.getElementById('person-plan-drawer');
+const personTypes = new Map([...personType.options].map(option => [option.value, option.text]));
+let personEditorOpen = false;
+let personFormChanged = false;
+personBirthYear.max = String(new Date().getFullYear());
+personFilter.addEventListener('input', renderPersonList);
+personForm.addEventListener('input', () => {
+  personFormChanged = true;
+  personFormError.textContent = '';
+});
+personBirthYear.addEventListener('invalid', () => { personAdvanced.open = true; });
+btnPersonNew.addEventListener('click', startNewPersonProfile);
+
+function showPersonEditor(open) {
+  personEditorOpen = open;
+  const showForm = open || !selectedPersonId;
+  personForm.classList.toggle('hidden', !showForm);
+  btnPersonNew.classList.toggle('hidden', showForm);
+  btnPersonCancelEdit.classList.toggle('hidden', !selectedPersonId);
+  personMain.classList.toggle('hidden', showForm);
+}
+
+function startNewPersonProfile() {
+  resetPersonFormMode();
+  showPersonEditor(true);
+  personName.focus();
 }
 
 function readPersonForm() {
@@ -1019,14 +1190,18 @@ function mergePersonProfileFallback(serverProfiles = [], fallbackProfiles = []) 
 
 function resetPersonFormMode() {
   editingPersonId = null;
+  personFormChanged = false;
+  personFormError.textContent = '';
+  personNotice.textContent = '';
+  personAdvanced.open = false;
   personForm?.reset();
   if (personPublicOnly) personPublicOnly.checked = true;
   if (personSafeMode) personSafeMode.checked = true;
   if (personAdultConfirmed) personAdultConfirmed.checked = false;
-  if (personFormTitle) personFormTitle.textContent = 'Nouvelle fiche personne';
+  if (personFormTitle) personFormTitle.textContent = 'Nouveau profil';
   const saveLabel = btnPersonSave?.querySelector('span');
   if (saveLabel) saveLabel.textContent = 'Créer le profil';
-  btnPersonCancelEdit?.classList.add('hidden');
+  showPersonEditor(false);
 }
 
 function editPersonProfile(person) {
@@ -1047,25 +1222,48 @@ function editPersonProfile(person) {
   if (personFormTitle) personFormTitle.textContent = `Modifier ${person.displayName || person.name}`;
   const saveLabel = btnPersonSave?.querySelector('span');
   if (saveLabel) saveLabel.textContent = 'Enregistrer les modifications';
-  btnPersonCancelEdit?.classList.remove('hidden');
+  personAdvanced.open = Boolean(person.birthYear || person.notes || person.adultConfirmed || person.positiveKeywords?.length || person.excludeKeywords?.length);
+  showPersonEditor(true);
   personForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
   personName.focus();
 }
 
 function renderPersonList() {
   if (!personList) return;
+  const filter = normalizeSearchTerm(personFilter.value).replace(/^@/, '');
+  const visible = personProfiles.filter(person =>
+    [person.displayName, person.name, ...(person.aliases || []), ...(person.usernames || [])]
+      .some(value => normalizeSearchTerm(value).includes(filter)));
+  document.getElementById('person-count').textContent = filter ? `${visible.length}/${personProfiles.length}` : personProfiles.length;
+  personFilter.closest('label').classList.toggle('hidden', !personProfiles.length);
   if (!personProfiles.length) {
-    personList.innerHTML = '<div class="person-empty">Aucun profil Person Finder.</div>';
+    personList.innerHTML = `
+      <div class="person-onboarding">
+        <div class="person-illustration"><i data-lucide="contact"></i></div>
+        <strong>Votre premier profil</strong>
+        <p>Un nom suffit pour commencer. Ajoutez ensuite des alias et vérifiez les médias trouvés.</p>
+      </div>`;
+    lucide.createIcons();
     return;
   }
-  personList.innerHTML = personProfiles.map(person => `
-    <button class="person-card ${person.id === selectedPersonId ? 'active' : ''}" data-person-id="${escapeHtml(person.id)}" type="button">
-      <strong>${escapeHtml(person.displayName || person.name)}</strong>
-      <span>${escapeHtml(person.type || 'profil public')} · ${(person.aliases || []).length} alias · ${(person.accounts || []).length} comptes</span>
+  if (!visible.length) {
+    personList.innerHTML = '<p class="person-empty">Aucun profil ne correspond à ce filtre.</p>';
+    return;
+  }
+  personList.innerHTML = visible.map(person => `
+    <button class="person-card ${person.id === selectedPersonId ? 'active' : ''}" data-person-id="${escapeHtml(person.id)}" aria-current="${person.id === selectedPersonId}" type="button">
+      <span class="person-monogram" aria-hidden="true">${escapeHtml((person.displayName || person.name).split(/\s+/).slice(0, 2).map(word => word[0]).join('').toLocaleUpperCase())}</span>
+      <span><strong>${escapeHtml(person.displayName || person.name)}</strong>
+      <small>${escapeHtml(personTypes.get(person.type) || 'Profil public')}</small></span>
     </button>
   `).join('');
   personList.querySelectorAll('[data-person-id]').forEach(button => {
-    button.addEventListener('click', () => selectPerson(button.dataset.personId));
+    button.addEventListener('click', () => {
+      if (personFormChanged && !window.confirm('Abandonner les modifications en cours ?')) return;
+      resetPersonFormMode();
+      void selectPerson(button.dataset.personId);
+      personDetail.focus();
+    });
   });
 }
 
@@ -1085,13 +1283,14 @@ async function loadPersons() {
     localStorage.setItem('mediagatherer_persons', JSON.stringify(personProfiles));
     if (selectedPersonId && !personProfiles.some(person => person.id === selectedPersonId)) selectedPersonId = null;
     if (!selectedPersonId && personProfiles[0]) selectedPersonId = personProfiles[0].id;
+    showPersonEditor(personEditorOpen || personFormChanged);
     updatePersonActions();
     renderPersonList();
     if (selectedPersonId) await selectPerson(selectedPersonId, false);
   } catch (error) {
     personProfiles = fallbackProfiles;
     renderPersonList();
-    if (!personProfiles.length) personList.innerHTML = `<div class="person-empty">Erreur Person Finder : ${escapeHtml(error.message)}</div>`;
+    personNotice.textContent = `Impossible d’actualiser les profils. ${error.message}`;
     addConsoleLog(`[PERSON] Chargement impossible, profils locaux conservés : ${error.message}`, 'warning');
   } finally {
     updatePersonActions();
@@ -1110,17 +1309,17 @@ function renderPersonDetail(person) {
     <div class="person-detail-head">
       <div>
         <h4>${escapeHtml(person.displayName || person.name)}</h4>
-        <p>${escapeHtml(person.type || '')}</p>
+        <p>${escapeHtml(personTypes.get(person.type) || 'Profil public')} · ${searchableAliases.length} alias · ${publicAccounts.length} compte${publicAccounts.length > 1 ? 's' : ''}</p>
       </div>
       <div class="person-detail-actions">
-        <span class="person-safe-badge">${person.publicOnly !== false && person.safeMode !== false ? 'Public only' : 'Bloque'}</span>
+        <span class="person-safe-badge">${person.publicOnly !== false && person.safeMode !== false ? 'Sources publiques' : 'Profil bloqué'}</span>
         ${person.adultConfirmed ? '<span class="person-safe-badge person-adult-badge">18+ confirmé</span>' : ''}
         <button type="button" class="btn btn-secondary btn-small" data-person-edit="${escapeHtml(person.id)}"><i data-lucide="pencil"></i><span>Modifier</span></button>
         <button type="button" class="btn btn-danger btn-small" data-person-delete="${escapeHtml(person.id)}"><i data-lucide="trash-2"></i><span>Supprimer</span></button>
       </div>
     </div>
     <div class="person-chip-row">
-      ${searchableAliases.map((alias, index) => `<button type="button" class="person-alias-chip" data-person-detail-alias="${index}" title="Rechercher cet alias dans Media Finder">${escapeHtml(alias.value)}</button>`).join('')}
+      ${searchableAliases.map((alias, index) => `<button type="button" class="person-alias-chip" data-person-detail-alias="${index}" title="Rechercher cet alias dans l’onglet Explorer">${escapeHtml(alias.value)}</button>`).join('')}
     </div>
     <div class="person-account-list">
       ${publicAccounts.map(account => {
@@ -1132,7 +1331,7 @@ function renderPersonDetail(person) {
         </div>`;
       }).join('')}
     </div>
-    <p class="person-note">${escapeHtml(person.notes || 'Pas de note.')}</p>
+    ${person.notes ? `<p class="person-note">${escapeHtml(person.notes)}</p>` : ''}
   `;
   personDetail.querySelector('[data-person-edit]')?.addEventListener('click', () => editPersonProfile(person));
   personDetail.querySelector('[data-person-delete]')?.addEventListener('click', () => deletePersonProfile(person.id));
@@ -1170,9 +1369,9 @@ function renderPersonAliasCandidates(candidates = []) {
     personAliasSummary.textContent = '0 candidat';
     return;
   }
-  personAliasDrawer.classList.remove('hidden');
+  personAliasDrawer.classList.toggle('hidden', !activePersonAliasCandidates.length);
   const pendingCount = activePersonAliasCandidates.filter(candidate => ['to_review', 'probable'].includes(candidate.status)).length;
-  personAliasSummary.textContent = `${pendingCount} a valider · ${activePersonAliasCandidates.length} total`;
+  personAliasSummary.textContent = `${pendingCount} sur ${activePersonAliasCandidates.length}`;
   personAliasCandidates.innerHTML = activePersonAliasCandidates.length
     ? activePersonAliasCandidates.map(candidate => `
       <div class="person-alias-row" data-person-alias-id="${escapeHtml(candidate.id)}">
@@ -1296,8 +1495,12 @@ function renderPersonPlan(plan) {
 function renderPersonMedia(links) {
   if (!personMediaList) return;
   activePersonGalleryLinks = [...(links || [])];
+  document.getElementById('person-media-count').textContent = activePersonGalleryLinks.length;
   if (!links.length) {
-    personMediaList.innerHTML = '<div class="person-empty">Aucun media lie pour ce profil.</div>';
+    const filtered = personGalleryQuery.value.trim() || personGalleryType.value !== 'all' || personGalleryStatus.value !== 'all';
+    personMediaList.innerHTML = filtered
+      ? '<div class="person-empty">Aucun média ne correspond aux filtres.</div>'
+      : '<div class="person-empty">Aucun média associé. Lancez une recherche pour alimenter la galerie.</div>';
     return;
   }
   personMediaList.innerHTML = links.map(link => {
@@ -1310,8 +1513,8 @@ function renderPersonMedia(links) {
           ? `<img src="${escapeHtml(preview)}" loading="lazy" referrerpolicy="no-referrer" alt="${escapeHtml(media.title || 'Aperçu média')}">`
           : `<div class="person-media-placeholder" aria-label="${link.mediaType === 'video' ? 'Vidéo sans miniature' : 'Média sans miniature'}"><i data-lucide="${link.mediaType === 'video' ? 'video' : 'file'}"></i></div>`}
         <div class="person-media-main">
-          <strong>${escapeHtml(media.title || 'Media sans titre')}</strong>
-          <span>${escapeHtml(media.source || '')} · score ${Number(link.personScore || media.confidenceScore || 0)} · ${escapeHtml(link.status || 'to_review')}</span>
+          <strong>${escapeHtml(media.title || 'Média sans titre')}</strong>
+          <span>${escapeHtml(media.source || '')} · Score de correspondance ${Number(link.personScore ?? media.confidenceScore ?? 0)} %</span>
           <small>${escapeHtml((link.evidence || media.matchReasons || []).slice(0, 3).join(' · '))}</small>
         </div>
         <div class="person-media-actions">
@@ -1370,6 +1573,7 @@ async function showPersonMediaDetails(linkId) {
   personMediaDetailsDrawer.open = true;
   personMediaDetailsSummary.textContent = 'Chargement...';
   personMediaDetails.innerHTML = '<div class="person-empty">Chargement des preuves...</div>';
+  personMediaDetailsDrawer.scrollIntoView({ block: 'nearest' });
   try {
     const response = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(selectedPersonId)}/media/${encodeURIComponent(linkId)}/details`);
     const data = await response.json().catch(() => ({}));
@@ -1399,12 +1603,63 @@ async function showPersonMediaDetails(linkId) {
   }
 }
 
+function renderPersonRelations(nodes, edges) {
+  const nodeLabels = new Map(nodes.map(node => [node.id, node.label]));
+  const nodeTypes = { person: 'Profil', alias: 'Alias', account: 'Comptes', media: 'Médias', source: 'Sources', query: 'Requêtes', rule: 'Règles' };
+  const relations = {
+    has_alias: 'Alias', has_account: 'Compte', identifies_account: 'Identifiant de', uses_rule: 'Règle',
+    has_media: 'Média', published_media: 'A publié', from_source: 'Source', found_by_query: 'Trouvé via',
+    searched_with: 'Recherche', matched_rule: 'Correspond à', evaluated_by_rule: 'Évaluée par'
+  };
+  const counts = new Map();
+  for (const { type } of nodes) counts.set(type, (counts.get(type) || 0) + 1);
+  const types = [...new Set(edges.map(edge => edge.type))];
+  personAnalysisSummary.textContent = `${nodes.length} éléments · ${edges.length} relations`;
+  personAnalysisContent.innerHTML = `
+    <div class="person-graph-summary">${[...counts].map(([type, count]) => `<span><strong>${count}</strong>${escapeHtml(nodeTypes[type] || type)}</span>`).join('')}</div>
+    ${types.length > 1 ? `<select aria-label="Filtrer les relations">
+      <option value="">Toutes les relations</option>
+      ${types.map(type => `<option value="${escapeHtml(type)}">${escapeHtml(relations[type] || type)}</option>`).join('')}
+    </select>` : ''}
+    <div class="person-relation-list"></div>
+    <button class="btn btn-secondary btn-small" type="button">Voir plus de relations</button>
+  `;
+  const list = personAnalysisContent.querySelector('.person-relation-list');
+  const filter = personAnalysisContent.querySelector('select');
+  const more = personAnalysisContent.querySelector('button');
+  let visible = edges;
+  function appendRows() {
+    const offset = list.childElementCount;
+    const rows = visible.slice(offset, offset + 60);
+    list.insertAdjacentHTML('beforeend', rows.map(edge => `
+      <div class="person-link">
+        <strong>${escapeHtml(nodeLabels.get(edge.from) || 'Élément sans titre')}</strong>
+        <span>${escapeHtml(relations[edge.type] || edge.type)}</span>
+        <strong>${escapeHtml(nodeLabels.get(edge.to) || 'Élément sans titre')}</strong>
+      </div>`).join('') || '<span>Aucune relation publique.</span>');
+    more.classList.toggle('hidden', list.childElementCount >= visible.length);
+  }
+  filter?.addEventListener('change', () => {
+    visible = filter.value ? edges.filter(edge => edge.type === filter.value) : edges;
+    list.replaceChildren();
+    appendRows();
+    list.scrollTop = 0;
+  });
+  more.addEventListener('click', () => {
+    const next = list.childElementCount;
+    appendRows();
+    list.children[next]?.scrollIntoView({ block: 'nearest' });
+  });
+  appendRows();
+}
+
 async function showPersonAnalysis(kind) {
   if (!selectedPersonId || !personAnalysisDrawer || !personAnalysisContent) return;
   personAnalysisDrawer.classList.remove('hidden');
   personAnalysisDrawer.open = true;
   personAnalysisSummary.textContent = 'Chargement...';
   personAnalysisContent.innerHTML = '<div class="person-empty">Analyse en cours...</div>';
+  personAnalysisDrawer.scrollIntoView({ block: 'nearest' });
   try {
     const response = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(selectedPersonId)}/${kind}`);
     const data = await response.json().catch(() => ({}));
@@ -1427,15 +1682,7 @@ async function showPersonAnalysis(kind) {
         <a class="btn btn-secondary" href="${API_BASE}/api/exports/person-report?personId=${encodeURIComponent(selectedPersonId)}&format=json"><i data-lucide="download"></i><span>Exporter le rapport JSON</span></a>
       `;
     } else {
-      const counts = (data.nodes || []).reduce((map, node) => {
-        map[node.type] = (map[node.type] || 0) + 1;
-        return map;
-      }, {});
-      personAnalysisSummary.textContent = `${(data.nodes || []).length} nœuds · ${(data.edges || []).length} relations`;
-      personAnalysisContent.innerHTML = `
-        <div class="person-graph-summary">${Object.entries(counts).map(([type, count]) => `<span><strong>${Number(count)}</strong>${escapeHtml(type)}</span>`).join('')}</div>
-        <div class="person-relation-list">${(data.edges || []).slice(0, 60).map(edge => `<span>${escapeHtml(edge.type)} · ${escapeHtml(edge.from)} → ${escapeHtml(edge.to)}</span>`).join('') || '<span>Aucune relation publique.</span>'}</div>
-      `;
+      renderPersonRelations(data.nodes || [], data.edges || []);
     }
     lucide.createIcons();
   } catch (error) {
@@ -1452,17 +1699,17 @@ function renderPersonTimeline(events) {
       <strong>${escapeHtml(event.title || event.type)}</strong>
       <small>${escapeHtml(event.status || event.type || '')}</small>
     </div>
-  `).join('') || '<div class="person-empty">Timeline vide.</div>';
+  `).join('') || '<div class="person-empty">Aucun événement pour ce profil.</div>';
 }
 
 function renderPersonRules(rules) {
   if (!personRuleList) return;
   personRuleList.innerHTML = (rules || []).map(rule => `
     <div class="person-rule-row">
-      <span>${escapeHtml(rule.value)} · ${escapeHtml(rule.action)}</span>
+      <span>${escapeHtml(rule.value)} · ${escapeHtml([...personRuleAction.options].find(option => option.value === rule.action)?.text || rule.action)}</span>
       <button data-rule-delete="${escapeHtml(rule.id)}" class="btn btn-secondary btn-small" type="button" aria-label="Supprimer la règle"><i data-lucide="trash-2"></i></button>
     </div>
-  `).join('') || '<div class="person-empty">Aucune regle.</div>';
+  `).join('') || '<div class="person-empty">Aucune règle de validation.</div>';
   personRuleList.querySelectorAll('[data-rule-delete]').forEach(button => {
     button.addEventListener('click', () => deletePersonRule(button.dataset.ruleDelete));
   });
@@ -1471,6 +1718,24 @@ function renderPersonRules(rules) {
 
 async function selectPerson(id, rerenderList = true) {
   if (!id) return;
+  const changed = personDetail.dataset.profile !== id;
+  if (changed) {
+    personDetail.dataset.profile = id;
+    personMediaDetailsDrawer.classList.add('hidden');
+    personAnalysisDrawer.classList.add('hidden');
+    personAliasDrawer.open = false;
+    personPlanDrawer.open = false;
+    personQueryPlan.replaceChildren();
+    personAliasDrawer.classList.add('hidden');
+    personRuleValue.value = '';
+    personTimelineList.replaceChildren();
+    personRuleList.replaceChildren();
+    personMediaList.replaceChildren();
+    personGalleryQuery.value = '';
+    personGalleryStatus.value = personGalleryType.value = 'all';
+    personIncludeNsfw.checked = false;
+    document.getElementById('person-media-count').textContent = '';
+  }
   selectedPersonId = id;
   updatePersonActions();
   if (rerenderList) renderPersonList();
@@ -1510,6 +1775,7 @@ async function selectPerson(id, rerenderList = true) {
     if (rulesRes.ok) renderPersonRules((await rulesRes.json()).rules || []);
     if (aliasesRes.ok) renderPersonAliasCandidates((await aliasesRes.json()).candidates || []);
   } catch (error) {
+    personNotice.textContent = `Certains éléments du profil sont indisponibles. ${error.message}`;
     addConsoleLog(`[PERSON] Impossible de charger tous les détails : ${error.message}`, 'error');
   } finally {
     personSection?.removeAttribute('aria-busy');
@@ -1520,7 +1786,17 @@ async function selectPerson(id, rerenderList = true) {
 async function savePersonProfile(event) {
   event.preventDefault();
   const payload = readPersonForm();
-  if (!payload.name) return;
+  if (!payload.name) {
+    personFormError.textContent = 'Saisissez un nom ou un pseudo public.';
+    personName.focus();
+    return;
+  }
+  if (payload.adultConfirmed && payload.birthYear && payload.birthYear >= new Date().getFullYear() - 18) {
+    personAdvanced.open = true;
+    personFormError.textContent = 'Cette année de naissance ne permet pas de confirmer la majorité. Décochez la confirmation.';
+    personAdultConfirmed.focus();
+    return;
+  }
   if (!payload.publicOnly || !payload.safeMode) {
     alert('Public only et Safe mode sont obligatoires pour toute fiche Person Finder.');
     (!payload.publicOnly ? personPublicOnly : personSafeMode)?.focus();
@@ -1545,12 +1821,17 @@ async function savePersonProfile(event) {
     personProfiles = [person, ...personProfiles.filter(item => item.id !== person.id)].slice(0, 100);
     localStorage.setItem('mediagatherer_persons', JSON.stringify(personProfiles));
     selectedPersonId = person.id;
+    personFilter.value = '';
     resetPersonFormMode();
+    renderPersonList();
+    renderPersonDetail(person);
+    personDetail.focus();
+    personNotice.textContent = `Profil ${targetId ? 'mis à jour' : 'créé'}.`;
     addConsoleLog(`[PERSON] Profil ${targetId ? 'modifié' : 'créé'} : ${person.displayName || person.name}.`, 'success');
     await loadPersons();
   } catch (error) {
     addConsoleLog(`[PERSON] Enregistrement impossible : ${error.message}`, 'error');
-    alert(`Impossible d'enregistrer le profil Person Finder : ${error.message}`);
+    personFormError.textContent = `Enregistrement impossible. ${error.message}`;
   } finally {
     personForm?.removeAttribute('aria-busy');
     if (btnPersonSave) btnPersonSave.disabled = false;
@@ -1564,30 +1845,34 @@ async function deletePersonProfile(id) {
   try {
     const response = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!response.ok && response.status !== 404) throw new Error(`HTTP ${response.status}`);
-  } catch (error) {
-    addConsoleLog(`[PERSON] Suppression serveur impossible : ${error.message}`, 'warning');
-  } finally {
     personProfiles = personProfiles.filter(item => item.id !== id);
     localStorage.setItem('mediagatherer_persons', JSON.stringify(personProfiles));
-    if (editingPersonId === id) resetPersonFormMode();
     selectedPersonId = personProfiles[0]?.id || null;
+    resetPersonFormMode();
+    personFilter.value = '';
+    personNotice.textContent = 'Profil supprimé.';
     updatePersonActions();
     renderPersonList();
     if (selectedPersonId) await selectPerson(selectedPersonId, false);
     else if (personDetail) {
       personDetail.className = 'person-detail empty';
-      personDetail.textContent = 'Selectionne ou cree une fiche personne.';
+      personDetail.textContent = '';
       renderPersonMedia([]);
       renderPersonAliasCandidates([]);
       renderPersonTimeline([]);
       renderPersonRules([]);
     }
+  } catch (error) {
+    personNotice.textContent = `Suppression impossible. ${error.message}`;
+    addConsoleLog(`[PERSON] Suppression serveur impossible : ${error.message}`, 'warning');
+  } finally {
     personSection?.removeAttribute('aria-busy');
   }
 }
 
 async function previewPersonPlan() {
-  if (!selectedPersonId) return;
+  if (!selectedPersonId || !personMaxQueries.reportValidity()) return;
+  const personId = selectedPersonId;
   try {
     const params = new URLSearchParams({
       depth: personDepth?.value || 'normal',
@@ -1596,8 +1881,11 @@ async function previewPersonPlan() {
     const response = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(selectedPersonId)}/search-plan?${params}`);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (personId !== selectedPersonId) return;
     renderPersonPlan(data);
+    personPlanDrawer.open = true;
   } catch (error) {
+    personNotice.textContent = `Plan indisponible. ${error.message}`;
     addConsoleLog(`[PERSON] Plan impossible à charger : ${error.message}`, 'error');
   }
 }
@@ -1634,7 +1922,8 @@ async function resolvePersonIdentity() {
 }
 
 async function runPersonSearch() {
-  if (!selectedPersonId) return;
+  if (!selectedPersonId || !personMaxQueries.reportValidity() || !personMinScore.reportValidity()) return;
+  const profileId = selectedPersonId;
   const selected = personProfiles.find(person => person.id === selectedPersonId);
   if (selected?.publicOnly === false || selected?.safeMode === false) {
     alert('Modifiez cette fiche pour activer Public only et Safe mode avant toute recherche.');
@@ -1651,7 +1940,16 @@ async function runPersonSearch() {
     alert('Les sources 18+ sont interdites lorsque la majorité est impossible à confirmer avec l’année renseignée.');
     return;
   }
-  if (personMediaList) personMediaList.innerHTML = '<div class="person-empty">Recherche Person Finder en cours...</div>';
+  if (personSearchGalleryTimer) {
+    personNotice.textContent = 'Une recherche est déjà en cours. Attendez la fin de la recherche pour en lancer une autre.';
+    return;
+  }
+  personNotice.textContent = `Recherche en cours pour ${selected?.displayName || selected?.name}…`;
+  const minScore = Number(personMinScore.value);
+  const maxQueries = Number(personMaxQueries.value);
+  personSearchGalleryTimer = setInterval(() => {
+    if (profileId === selectedPersonId) void loadPersonGallery(profileId, { silent: true });
+  }, 1500);
   const depth = personDepth?.value || 'normal';
   const adultSources = ['stashdb', 'iafd', 'babepedia', 'erome', 'redgifs', 'redtube', 'eporner', 'porntrex', 'phunforum', 'planetsuzy', 'bellazon'];
   if (['deep', 'archive'].includes(depth)) adultSources.push('fanvue', 'indexxx', 'boobpedia', 'chaturbate', 'stripchat', 'camsoda', 'livejasmin');
@@ -1662,24 +1960,20 @@ async function runPersonSearch() {
   try {
     const planParams = new URLSearchParams({
       depth,
-      maxQueries: String(Math.max(1, Math.min(40, Number(personMaxQueries?.value || 10))))
+      maxQueries: String(maxQueries)
     });
-    const planResponse = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(selectedPersonId)}/search-plan?${planParams}`);
+    const planResponse = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(profileId)}/search-plan?${planParams}`);
     const plan = await planResponse.json().catch(() => ({}));
     if (!planResponse.ok) throw new Error(plan.error || `HTTP ${planResponse.status}`);
     const sources = [...new Set([...(plan.sources || []), ...(includeNsfw ? adultSources : [])])];
-    renderPersonPlan({ ...plan, sources });
-    clearInterval(personSearchGalleryTimer);
-    personSearchGalleryTimer = setInterval(() => {
-      void loadPersonGallery(selectedPersonId, { silent: true });
-    }, 1500);
-    const response = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(selectedPersonId)}/search`, {
+    if (profileId === selectedPersonId) renderPersonPlan({ ...plan, sources });
+    const response = await fetch(`${API_BASE}/api/persons/${encodeURIComponent(profileId)}/search`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         depth,
-        maxQueries: Math.max(1, Math.min(40, Number(personMaxQueries?.value || 10))),
-        minScore: Number(personMinScore?.value || 35),
+        maxQueries,
+        minScore,
         sources: sources.join(','),
         identitySources: identitySources.join(','),
         adultConfirmed: includeNsfw && selected?.adultConfirmed === true,
@@ -1688,12 +1982,14 @@ async function runPersonSearch() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Recherche Person Finder impossible.');
+    if (profileId !== selectedPersonId) return;
+    personNotice.textContent = `Recherche terminée. ${data.created || 0} nouveaux médias · ${data.completedQueries || 0} requêtes terminées · ${data.failedQueries || 0} échecs.`;
     renderPersonPlan(data.run || data);
     addConsoleLog(`[PERSON] ${data.created || 0} médias liés; ${data.completedQueries || 0}/${data.queries?.length || 0} requêtes terminées${data.failedQueries ? `; ${data.failedQueries} échec(s)` : ''}.`, data.failedQueries ? 'warning' : 'success');
     await selectPerson(selectedPersonId);
   } catch (error) {
     addConsoleLog(`[PERSON] Recherche impossible : ${error.message}`, 'error');
-    alert(error.message);
+    if (profileId === selectedPersonId) personNotice.textContent = `Recherche impossible. ${error.message}`;
   } finally {
     clearInterval(personSearchGalleryTimer);
     personSearchGalleryTimer = null;
@@ -1807,6 +2103,7 @@ function assertActiveSearch(token, signal) {
 }
 
 function setSearchRunningState(running) {
+  window.syncExplorer?.();
   searchForm?.setAttribute('aria-busy', running ? 'true' : 'false');
   btnCancelSearch?.classList.toggle('hidden', !running);
   if (btnSearchSubmit) btnSearchSubmit.title = running ? 'Annuler la recherche active ou lancer une nouvelle recherche' : 'Lancer la recherche';
@@ -1837,6 +2134,7 @@ function cancelActiveSearch() {
     dot.title = 'Recherche annulée';
   });
   if (hadActiveSearch) {
+    document.body.dataset.cancelled = 'true';
     addConsoleLog('Recherche annulée. Les résultats déjà reçus sont conservés.', 'warning');
     applyFilters();
   }
@@ -1867,6 +2165,7 @@ function getCurrentSearchConfig() {
 
   return {
     query: searchInput.value.trim(),
+    semantic: window.MediaAssistant?.enabled() || false,
     checkedSources,
     safeSearch: safeSearchToggle ? safeSearchToggle.checked : true,
     adultConfirmed: adultConfirmedToggle ? adultConfirmedToggle.checked : false,
@@ -1883,14 +2182,15 @@ function getCurrentSearchConfig() {
 
 function buildSearchUrl(config, sources) {
   const freshParams = config.fresh ? `&fresh=true&since=${encodeURIComponent(config.since || '')}` : '';
-  return `${API_BASE}/api/search?q=${encodeURIComponent(config.query)}&sources=${encodeURIComponent(sources)}&safe=${config.safeSearch}&adultConfirmed=${config.adultConfirmed === true}&risk=${encodeURIComponent(config.riskMode)}&exact=${config.exactMode ? 'true' : 'false'}&mode=${encodeURIComponent(config.matchMode || (config.exactMode ? 'strict' : 'smart'))}&accountMode=${encodeURIComponent(config.accountMode || 'complete')}&media=${encodeURIComponent(config.mediaKind || 'both')}&record=false${freshParams}&size=${config.sizeVal}&type=${config.typeVal}&color=${config.colorVal}`;
+  const terms = config.semantic && !config.exactMode ? MediaIntent.interpret(config.query).web : config.query;
+  return `${API_BASE}/api/search?q=${encodeURIComponent(terms)}&sources=${encodeURIComponent(sources)}&safe=${config.safeSearch}&adultConfirmed=${config.adultConfirmed === true}&risk=${encodeURIComponent(config.riskMode)}&exact=${config.exactMode ? 'true' : 'false'}&mode=${encodeURIComponent(config.matchMode || (config.exactMode ? 'strict' : 'smart'))}&accountMode=${encodeURIComponent(config.accountMode || 'complete')}&media=${encodeURIComponent(config.mediaKind || 'both')}&record=false${freshParams}&size=${config.sizeVal}&type=${config.typeVal}&color=${config.colorVal}`;
 }
 
 function updateAutoRefreshButton(active) {
   if (!btnAutoRefresh) return;
   btnAutoRefresh.classList.toggle('active', active);
   btnAutoRefresh.innerHTML = active
-    ? '<i data-lucide="pause"></i><span>Pause refresh</span>'
+    ? '<i data-lucide="pause"></i><span>Suspendre</span>'
     : '<i data-lucide="refresh-cw"></i><span>Activer</span>';
   lucide.createIcons();
 }
@@ -1911,6 +2211,8 @@ function startAutoRefresh(options = {}) {
 
   const intervalSeconds = Number(autoRefreshInterval?.value || 0);
   if (!intervalSeconds) {
+    window.showNotice?.('Choisissez un intervalle d’actualisation.');
+    autoRefreshInterval.focus();
     stopAutoRefresh();
     return;
   }
@@ -1989,13 +2291,13 @@ function renderLoading() {
   const imgLoadingHTML = `
     <div class="loader-spinner">
       <div class="spinner"></div>
-      <p>Aspiration des photos en cours...</p>
+      <p>Recherche de photos en cours...</p>
     </div>
   `;
   const vidLoadingHTML = `
     <div class="loader-spinner">
       <div class="spinner"></div>
-      <p>Aspiration des vidéos en cours...</p>
+      <p>Recherche de vidéos en cours...</p>
     </div>
   `;
   
@@ -2005,9 +2307,25 @@ function renderLoading() {
 
 function renderEmptyState(gridEl, type = 'media') {
   const icon = type === 'video' ? 'video-off' : 'image-down';
-  const title = "Aucun résultat";
-  const desc = "Ajustez vos filtres ou lancez une autre aspiration.";
-  
+  let title = 'Aucun résultat Web';
+  let desc = 'Essayez un autre mot-clé ou élargissez votre sélection de sources.';
+  if (showingFavorites && !favorites.length) {
+    title = 'Aucun favori pour le moment';
+    desc = 'Utilisez le cœur sur un média pour le retrouver ici.';
+  } else if (showingFavorites || allImages.length || allVideos.length) {
+    title = 'Aucun média pour ces filtres';
+    desc = 'Modifiez le texte ou la source dans la barre de filtres.';
+  } else if (activeSearchController) {
+    title = 'Recherche en cours…';
+    desc = 'Les résultats apparaîtront ici au fil des réponses.';
+  } else if (document.body.dataset.cancelled) {
+    title = 'Recherche annulée';
+    desc = 'Vous pouvez la relancer avec les mêmes paramètres.';
+  } else if (lastSearchConfig?.checkedSources?.every(source => sourceDiagnostics[source]?.success === false)) {
+    title = 'Sources indisponibles';
+    desc = 'Consultez le journal pour connaître les erreurs ou choisissez d’autres sources.';
+  }
+
   gridEl.innerHTML = `
     <div class="empty-state animate-fadeIn">
       <i data-lucide="${icon}" class="empty-icon"></i>
@@ -2042,6 +2360,7 @@ function mergeClientDuplicateMeta(winner, loser) {
 }
 
 function dedupeMedia(items) {
+  if (window.MediaDuplicates?.preserve) return window.MediaDuplicates.preserve(items);
   const exactMap = new Map();
   (items || []).forEach(item => {
     const key = item && (item.visualSignature || item.url || item.thumbnail || item.link);
@@ -2085,30 +2404,18 @@ function perceptualHammingDistance(left, right) {
   return distance;
 }
 
+function mediaDownloadUrl(url) {
+  const mediaUrl = new URL(url);
+  if (mediaUrl.origin === location.origin && mediaUrl.pathname.startsWith('/gallery/')) return mediaUrl.href;
+  return `${API_BASE}/api/proxy?url=${encodeURIComponent(url)}`;
+}
+
 async function computeImageDHash(url) {
   if (perceptualHashCache.has(url)) return perceptualHashCache.get(url);
   try {
-    const response = await fetch(`${API_BASE}/api/proxy?url=${encodeURIComponent(url)}`);
+    const response = await fetch(mediaDownloadUrl(url));
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const bitmap = await createImageBitmap(await response.blob());
-    const canvas = document.createElement('canvas');
-    canvas.width = 9;
-    canvas.height = 8;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    context.drawImage(bitmap, 0, 0, 9, 8);
-    bitmap.close();
-    const pixels = context.getImageData(0, 0, 9, 8).data;
-    let hash = 0n;
-    for (let row = 0; row < 8; row += 1) {
-      for (let column = 0; column < 8; column += 1) {
-        const offset = (row * 9 + column) * 4;
-        const nextOffset = offset + 4;
-        const luminance = pixels[offset] * 0.299 + pixels[offset + 1] * 0.587 + pixels[offset + 2] * 0.114;
-        const nextLuminance = pixels[nextOffset] * 0.299 + pixels[nextOffset + 1] * 0.587 + pixels[nextOffset + 2] * 0.114;
-        hash = (hash << 1n) | (luminance > nextLuminance ? 1n : 0n);
-      }
-    }
-    const value = hash.toString(16).padStart(16, '0');
+    const { hash: value } = await computeBlobDHash(await response.blob());
     perceptualHashCache.set(url, value);
     return value;
   } catch {
@@ -2118,6 +2425,7 @@ async function computeImageDHash(url) {
 }
 
 async function enrichPerceptualHashes() {
+  if (window.MediaDuplicates) { window.MediaDuplicates.refresh(); return; }
   if (perceptualPassRunning) return;
   const candidates = allImages.filter(item => !item.perceptualHash && safeHttpUrl(item.url || item.thumbnail)).slice(0, 60);
   if (!candidates.length) return;
@@ -2216,7 +2524,9 @@ function trackRenderedImageQuality(imageElement, item, loadedUrl, card = null) {
     const submeta = card?.querySelector('.media-card-submeta');
     if (submeta) {
       const reasons = (item.matchReasons || []).slice(0, 2).join(' · ');
+      const crossBadge = submeta.querySelector('.cross-source-badge');
       submeta.textContent = `${qualityStateText(item)}${item.qualityLabel ? ` · ${item.qualityLabel}` : ''}${reasons ? ` · ${reasons}` : ''}`;
+      if (crossBadge) submeta.append(crossBadge);
     }
     scheduleSearchSnapshotSave(500);
   };
@@ -2430,6 +2740,7 @@ async function launchAliasSearch(candidate, append = false) {
 
 function prefillPersonFromAlias(candidate) {
   setActiveTab('persons');
+  startNewPersonProfile();
   if (personName && !personName.value) personName.value = currentSearchQuery || candidate.value;
   const target = candidate.kind === 'username' ? personUsernames : personAliases;
   if (target) {
@@ -2584,7 +2895,7 @@ function renderSourceDiagnostics() {
   const resultCount = allEntries.filter(([, item]) => diagnosticState(item) === 'results').length;
   const issueCount = allEntries.length - resultCount;
   if (sourceDiagnosticSummary) {
-    sourceDiagnosticSummary.textContent = `${allEntries.length} testées · ${resultCount} avec médias · ${issueCount} à vérifier`;
+    sourceDiagnosticSummary.textContent = `${allEntries.length} testée${allEntries.length > 1 ? 's' : ''} · ${resultCount} avec médias · ${issueCount} à vérifier`;
   }
   sourceDiagnosticList.innerHTML = entries.length
     ? entries.map(([source, item]) => {
@@ -2652,24 +2963,93 @@ function renderInsights() {
 
 if (sourceDiagnosticFilter) sourceDiagnosticFilter.addEventListener('change', renderSourceDiagnostics);
 
+const workflowPendingMonitors = new Set();
+const workflowPendingHistory = new Set();
+let workflowHistoryLoading = false;
+let workflowMonitorLoading = false;
+let workflowMonitorBulk = false;
+let workflowMonitorSaving = false;
+let workflowBatchStarting = false;
+let workflowBatchActionPending = false;
+let workflowVisibilityListener = null;
+let workflowBatchRestoring = false;
+
+function workflowFeedback(area, message = '', tone = 'info') {
+  const node = document.getElementById(`${area}-feedback`);
+  if (!node) return;
+  node.textContent = message;
+  node.dataset.tone = tone;
+}
+
+function workflowStore(key, value, area) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch { workflowFeedback(area, 'La copie sur cet appareil ne peut pas être mise à jour. Vérifiez le stockage du navigateur.', 'warning'); }
+}
+
+async function workflowRequest(url, options = {}) {
+  const response = await fetch(`${API_BASE}${url}`, options);
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const hint = response.status === 401 || response.status === 403
+      ? ' Vérifiez les autorisations dans Connexions.' : '';
+    throw Object.assign(new Error(`${data?.error || `Erreur HTTP ${response.status}`}${hint}`), { status: response.status });
+  }
+  if (!data || typeof data !== 'object') throw new Error('Réponse serveur invalide. Réessayez dans quelques instants.');
+  return data;
+}
+
+function workflowDate(value, fallback = 'Date inconnue') {
+  const date = new Date(value || '');
+  return Number.isFinite(date.getTime()) ? date.toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) : fallback;
+}
+
+function workflowEmpty(icon, title, description) {
+  return `<div class="workflow-empty"><div class="workflow-empty-icon"><i data-lucide="${icon}"></i></div><strong>${escapeHtml(title)}</strong><p>${escapeHtml(description)}</p></div>`;
+}
+
+function workflowSearchConfig(item = {}) {
+  const config = item.config || item.options || {};
+  return {
+    ...config,
+    query: item.query || config.query || '',
+    checkedSources: Array.isArray(config.checkedSources) ? config.checkedSources : (Array.isArray(item.sources) ? item.sources : String(item.sources || '').split(',').filter(Boolean)),
+    safeSearch: typeof config.safeSearch === 'boolean' ? config.safeSearch : config.safe !== false,
+    adultConfirmed: config.adultConfirmed === true
+  };
+}
+
+function workflowSourceLabels(item) {
+  return workflowSearchConfig(item).checkedSources.map(id => sourceCatalogById.get(id)?.label || id);
+}
+
+function launchWorkflowSearch(item) {
+  window.setActiveTab?.('search');
+  restoreSearchConfig(workflowSearchConfig(item));
+  searchInput.focus();
+  searchForm.requestSubmit();
+}
+
 function mergeHistoryEntries(...lists) {
-  const merged = lists.flat().filter(item => item?.query).sort((a, b) => new Date(b.createdAt || b.at || 0) - new Date(a.createdAt || a.at || 0));
+  const timestamp = item => Date.parse(item.createdAt || item.at || '') || 0;
+  const signature = item => {
+    const config = workflowSearchConfig(item);
+    return JSON.stringify([normalizeSearchTerm(item.query), [...config.checkedSources].sort(), config.safeSearch, config.mediaKind || 'both']);
+  };
+  const merged = lists.flat().filter(item => item && typeof item.query === 'string' && item.query.trim())
+    .sort((a, b) => timestamp(b) - timestamp(a));
   const rows = [];
   for (const item of merged) {
-    const itemTime = new Date(item.createdAt || item.at || 0).getTime();
-    const duplicateIndex = rows.findIndex(existing => existing.id === item.id || (
-      normalizeSearchTerm(existing.query) === normalizeSearchTerm(item.query) &&
-      Math.abs(new Date(existing.createdAt || existing.at || 0).getTime() - itemTime) < 30000
+    const duplicateIndex = rows.findIndex(existing => (existing.id && item.id && existing.id === item.id) || (
+      signature(existing) === signature(item) && timestamp(item) > 0 && Math.abs(timestamp(existing) - timestamp(item)) < 30000
     ));
-    if (duplicateIndex === -1) {
-      rows.push(item);
-      continue;
+    if (duplicateIndex === -1) rows.push(item);
+    else {
+      const current = rows[duplicateIndex];
+      const total = row => Number(row.imagesCount ?? row.images ?? 0) + Number(row.videosCount ?? row.videos ?? 0);
+      if ((current.localOnly && !item.localOnly) || (current.localOnly === item.localOnly && total(item) > total(current))) rows[duplicateIndex] = item;
     }
-    const currentTotal = Number(rows[duplicateIndex].imagesCount || rows[duplicateIndex].images || 0) + Number(rows[duplicateIndex].videosCount || rows[duplicateIndex].videos || 0);
-    const candidateTotal = Number(item.imagesCount || item.images || 0) + Number(item.videosCount || item.videos || 0);
-    if (candidateTotal > currentTotal) rows[duplicateIndex] = item;
   }
-  return rows.slice(0, 200);
+  return rows.sort((a, b) => timestamp(b) - timestamp(a)).slice(0, 200);
 }
 
 async function recordCompletedSearch(config = lastSearchConfig, counts = {}, signal = null) {
@@ -2685,396 +3065,459 @@ async function recordCompletedSearch(config = lastSearchConfig, counts = {}, sig
   };
   let item = fallback;
   try {
-    const response = await fetch(`${API_BASE}/api/history`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...fallback, id: undefined, localOnly: undefined }),
-      signal
+    item = await workflowRequest('/api/history', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...fallback, id: undefined, localOnly: undefined }), signal
     });
-    if (response.ok) item = await response.json();
   } catch (error) {
     if (signal?.aborted) throw createSearchAbortError();
-    // The browser copy remains durable for this device.
+    workflowFeedback('history', 'Recherche conservée sur cet appareil. La synchronisation serveur a échoué.', 'warning');
   }
   searchHistory = mergeHistoryEntries([item], searchHistory);
-  localStorage.setItem('mediagatherer_history', JSON.stringify(searchHistory));
+  workflowStore('mediagatherer_history', searchHistory, 'history');
+  renderHistory();
 }
 
 async function refreshSearchHistory() {
-  try {
-    const response = await fetch(`${API_BASE}/api/history`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    searchHistory = mergeHistoryEntries(data.items || [], searchHistory);
-    localStorage.setItem('mediagatherer_history', JSON.stringify(searchHistory));
-  } catch {
-    // The local copy remains an offline fallback.
-  }
+  if (workflowHistoryLoading || workflowPendingHistory.size) return;
+  workflowHistoryLoading = true;
+  const initialIds = new Set(searchHistory.map(item => item.id));
   renderHistory();
+  document.getElementById('btn-history-refresh')?.setAttribute('disabled', '');
+  historyList?.setAttribute('aria-busy', 'true');
+  try {
+    await ensureRuntimeStatus();
+    const data = await workflowRequest('/api/history');
+    if (!Array.isArray(data.items)) throw new Error('Historique reçu invalide.');
+    const serverIds = new Set(data.items.map(item => item.id));
+    const localItems = searchHistory.filter(item => item.localOnly || !item.id || (!serverIds.has(item.id) && (!runtimePersistentStorage || !initialIds.has(item.id))))
+      .map(item => !item.id || (!runtimePersistentStorage && !serverIds.has(item.id)) ? { ...item, localOnly: true } : item);
+    searchHistory = mergeHistoryEntries(data.items, localItems);
+    workflowFeedback('history');
+    workflowStore('mediagatherer_history', searchHistory, 'history');
+  } catch (error) {
+    workflowFeedback('history', `Synchronisation impossible. La copie de cet appareil reste disponible. ${error.message}`, 'warning');
+  } finally {
+    workflowHistoryLoading = false;
+    historyList?.removeAttribute('aria-busy');
+    document.getElementById('btn-history-refresh')?.removeAttribute('disabled');
+    renderHistory();
+  }
 }
 
 function renderHistory() {
   if (!historyList) return;
+  const query = normalizeSearchTerm(document.getElementById('history-query')?.value || '');
+  const period = document.getElementById('history-period')?.value || 'all';
+  const sort = document.getElementById('history-sort')?.value || 'recent';
+  const timestamp = item => Date.parse(item.createdAt || item.at || '') || 0;
+  const total = item => Number(item.imagesCount ?? item.images ?? 0) + Number(item.videosCount ?? item.videos ?? 0);
+  const filtered = searchHistory.filter(item => (!query || normalizeSearchTerm(`${item.query} ${workflowSourceLabels(item).join(' ')}`).includes(query)) &&
+    (period === 'all' || timestamp(item) >= Date.now() - Number(period) * 86400000))
+    .sort((a, b) => sort === 'results' ? total(b) - total(a) : sort === 'oldest' ? timestamp(a) - timestamp(b) : timestamp(b) - timestamp(a));
   if (historyCount) historyCount.textContent = `${searchHistory.length} recherche${searchHistory.length > 1 ? 's' : ''}`;
-  historyList.innerHTML = searchHistory.length
-    ? searchHistory.map(item => `
-      <div class="workflow-row">
-        <div>
-          <strong>${escapeHtml(item.query)}</strong>
-          <span>${new Date(item.createdAt || item.at).toLocaleString()} · ${item.imagesCount ?? item.images ?? 0} photos · ${item.videosCount ?? item.videos ?? 0} vidéos</span>
-        </div>
-        <button type="button" class="btn btn-secondary btn-small" data-history-run="${escapeHtml(item.id)}">
-          <i data-lucide="rotate-cw"></i><span>Relancer</span>
-        </button>
-      </div>
-    `).join('')
-    : '<div class="muted-line">Aucun historique.</div>';
-  historyList.querySelectorAll('[data-history-run]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const entry = searchHistory.find(item => item.id === btn.dataset.historyRun);
-      if (!entry) return;
-      restoreSearchConfig(entry.config || {
-        query: entry.query,
-        checkedSources: entry.sources || [],
-        safeSearch: entry.options?.safe !== false,
-        riskMode: entry.options?.riskMode,
-        matchMode: entry.options?.matchMode,
-        mediaKind: entry.options?.mediaKind
-      });
-      searchForm.requestSubmit();
-    });
-  });
+  if (btnHistoryClear) btnHistoryClear.disabled = !searchHistory.length || workflowPendingHistory.size > 0 || workflowHistoryLoading;
+  const count = document.getElementById('history-filter-count');
+  if (count) count.textContent = `${filtered.length} recherche${filtered.length > 1 ? 's' : ''}${filtered.length !== searchHistory.length ? ` sur ${searchHistory.length}` : ''}`;
+  document.getElementById('btn-history-reset')?.classList.toggle('hidden', !query && period === 'all' && sort === 'recent');
+  historyList.innerHTML = filtered.length ? filtered.map(item => {
+    const index = searchHistory.indexOf(item);
+    const busy = workflowPendingHistory.has(item.id);
+    const locked = busy || workflowHistoryLoading || workflowPendingHistory.has('all');
+    const labels = workflowSourceLabels(item);
+    return `<article class="workflow-row history-row">
+      <div class="workflow-row-icon"><i data-lucide="search"></i></div>
+      <div class="workflow-row-main"><strong>${escapeHtml(item.query)}</strong><span>${escapeHtml(workflowDate(item.createdAt || item.at))}${item.localOnly ? ' · Sur cet appareil' : ''}</span><div class="workflow-tags">${labels.slice(0, 3).map(label => `<span class="workflow-tag">${escapeHtml(label)}</span>`).join('')}${labels.length > 3 ? `<span class="workflow-tag">+${labels.length - 3}</span>` : ''}</div></div>
+      <div class="history-metrics"><strong>${Number(item.imagesCount ?? item.images ?? 0)}<span>photos</span></strong><strong>${Number(item.videosCount ?? item.videos ?? 0)}<span>vidéos</span></strong></div>
+      <div class="workflow-row-actions"><button type="button" class="btn btn-secondary btn-small" data-history-run="${index}"><i data-lucide="rotate-cw"></i><span>Relancer</span></button><button type="button" class="icon-btn" data-history-delete="${index}" aria-label="Supprimer la recherche ${escapeHtml(item.query)}" title="Supprimer cette recherche" ${locked ? 'disabled' : ''}><i data-lucide="${busy ? 'loader-2' : 'trash-2'}"></i></button></div>
+    </article>`;
+  }).join('') : workflowEmpty(searchHistory.length ? 'search-x' : 'history', searchHistory.length ? 'Aucune recherche correspondante' : 'Votre prochaine recherche commence ici', searchHistory.length ? 'Essayez un autre terme ou élargissez la période.' : 'Vos recherches terminées apparaîtront ici. Vous pourrez les retrouver et les relancer en un clic.');
+  historyList.querySelectorAll('[data-history-run]').forEach(button => button.addEventListener('click', () => launchWorkflowSearch(searchHistory[Number(button.dataset.historyRun)])));
+  historyList.querySelectorAll('[data-history-delete]').forEach(button => button.addEventListener('click', () => void deleteHistoryEntry(searchHistory[Number(button.dataset.historyDelete)])));
   lucide.createIcons();
 }
 
+async function deleteHistoryEntry(item) {
+  if (!item || workflowPendingHistory.has(item.id) || workflowHistoryLoading || workflowPendingHistory.has('all')) return;
+  workflowPendingHistory.add(item.id);
+  renderHistory();
+  try {
+    if (!item.localOnly && item.id) {
+      try { await workflowRequest(`/api/history/${encodeURIComponent(item.id)}`, { method: 'DELETE' }); }
+      catch (error) { if (error.status !== 404) throw error; }
+    }
+    searchHistory = searchHistory.filter(row => row !== item);
+    workflowFeedback('history', 'La recherche a été supprimée.', 'success');
+    workflowStore('mediagatherer_history', searchHistory, 'history');
+  } catch (error) {
+    workflowFeedback('history', `Suppression impossible. ${error.message}`, 'error');
+  } finally { workflowPendingHistory.delete(item.id); renderHistory(); }
+}
+
 function restoreSearchConfig(config = {}) {
-  if (config.query) searchInput.value = config.query;
-  if (safeSearchToggle && typeof config.safeSearch === 'boolean') safeSearchToggle.checked = config.safeSearch;
-  if (adultConfirmedToggle && typeof config.adultConfirmed === 'boolean') adultConfirmedToggle.checked = config.adultConfirmed;
-  if (safetyRiskMode && config.riskMode) safetyRiskMode.value = config.riskMode;
+  searchInput.value = config.query || '';
+  window.MediaAssistant?.setMode(Boolean(config.semantic));
+  if (safeSearchToggle) safeSearchToggle.checked = config.safeSearch !== false;
+  if (adultConfirmedToggle) adultConfirmedToggle.checked = config.adultConfirmed === true;
+  if (safetyRiskMode) safetyRiskMode.value = config.riskMode || 'cautious';
   if (searchMatchMode) searchMatchMode.value = config.matchMode || (config.exactMode === true ? 'strict' : 'smart');
-  if (accountScrapeMode && config.accountMode) accountScrapeMode.value = config.accountMode;
-  if (mediaKindMode && config.mediaKind) mediaKindMode.value = config.mediaKind;
+  if (accountScrapeMode) accountScrapeMode.value = config.accountMode || 'complete';
+  if (mediaKindMode) mediaKindMode.value = config.mediaKind || 'both';
+  for (const [id, value] of [['filter-size', config.sizeVal], ['filter-type', config.typeVal]]) {
+    const field = document.getElementById(id);
+    if (field) field.value = value || '';
+  }
   document.querySelectorAll('.sources-list input[type="checkbox"]').forEach(cb => {
-    cb.checked = (config.checkedSources || []).includes(cb.value);
+    cb.checked = (config.checkedSources?.length ? config.checkedSources : ['duckduckgo']).includes(cb.value);
   });
   setNsfwVisibility();
   updateSourceDrawerCounts();
 }
 
+function persistBatchQueue() {
+  workflowStore('mediagatherer_batch', { version: 1, queue: batchQueue, job: activeBatchJob, id: activeBatchJobId }, 'batch');
+}
+
+async function restoreBatchQueue() {
+  let snapshot;
+  try { snapshot = JSON.parse(localStorage.getItem('mediagatherer_batch') || 'null'); } catch { return; }
+  if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.queue)) return;
+  batchQueue = snapshot.queue.filter(item => typeof item?.query === 'string' && item.query.trim() && item.query.length <= 160).slice(0, 20);
+  activeBatchJob = snapshot.job && Array.isArray(snapshot.job.queries) ? snapshot.job : null;
+  activeBatchJobId = typeof snapshot.id === 'string' && activeBatchJob ? snapshot.id : null;
+  batchPaused = Boolean(activeBatchJobId);
+  workflowBatchRestoring = Boolean(activeBatchJobId);
+  renderBatchQueue();
+  if (!activeBatchJobId) return;
+  try {
+    await ensureRuntimeStatus();
+    const data = await workflowRequest('/api/queue/jobs');
+    if (!Array.isArray(data.jobs)) throw new Error('État des lots reçu invalide.');
+    const job = data.jobs.find(item => item.id === activeBatchJobId);
+    if (job) {
+      syncBatchQueueFromJob(job);
+      if (['done', 'cancelled'].includes(job.status)) { activeBatchJobId = null; batchPaused = false; }
+      workflowFeedback('batch', activeBatchJobId ? 'Votre lot a été retrouvé. Reprenez-le lorsque vous êtes prêt.' : 'Le dernier état de votre lot a été restauré.');
+    } else {
+      activeBatchJobId = null; batchPaused = false;
+      activeBatchJob = { ...activeBatchJob, status: 'interrupted' };
+      workflowFeedback('batch', 'Le serveur ne conserve plus ce lot. Le progrès confirmé reste sauvegardé sur cet appareil. Relancer traitera uniquement les requêtes restantes.', 'warning');
+    }
+  } catch (error) {
+    workflowFeedback('batch', `Votre lot est conservé sur cet appareil. Vérification serveur impossible : ${error.message}`, 'warning');
+  } finally { workflowBatchRestoring = false; renderBatchQueue(); }
+}
+
+function batchJobActive() {
+  return Boolean(activeBatchJobId) && !['done', 'cancelled'].includes(activeBatchJob?.status);
+}
+
+function addBatchQueries() {
+  if (batchJobActive() || workflowBatchStarting) return;
+  const terms = (batchInput?.value || '').split(/\r?\n/).map(term => term.trim()).filter(Boolean);
+  if (!terms.length) { workflowFeedback('batch', 'Saisissez au moins une requête avant de l’ajouter à la file.', 'warning'); batchInput?.focus(); return; }
+  if (terms.some(term => term.length > 160)) { workflowFeedback('batch', 'Une requête dépasse 160 caractères. Raccourcissez-la avant de continuer.', 'error'); batchInput?.focus(); return; }
+  const known = new Set(batchQueue.map(item => normalizeSearchTerm(item.query)));
+  const unique = terms.filter(term => { const key = normalizeSearchTerm(term); if (known.has(key)) return false; known.add(key); return true; });
+  if (batchQueue.length + unique.length > 20) { workflowFeedback('batch', `La file accepte 20 requêtes. Il reste ${20 - batchQueue.length} place${20 - batchQueue.length > 1 ? 's' : ''} ; réduisez votre liste.`, 'warning'); return; }
+  batchQueue.push(...unique.map(query => ({ query, status: 'En attente', state: 'pending' })));
+  activeBatchJob = null;
+  if (batchInput) batchInput.value = '';
+  workflowFeedback('batch', unique.length ? `${unique.length} requête${unique.length > 1 ? 's ajoutées' : ' ajoutée'} à la file.${terms.length > unique.length ? ' Les doublons ont été ignorés.' : ''}` : 'Ces requêtes figurent déjà dans la file.', unique.length ? 'success' : 'info');
+  renderBatchQueue();
+}
+
 function renderBatchQueue() {
+  persistBatchQueue();
   if (!batchList) return;
-  if (batchCount) batchCount.textContent = `${batchQueue.length} terme${batchQueue.length > 1 ? 's' : ''}`;
-  batchList.innerHTML = batchQueue.length
-    ? batchQueue.map((item, idx) => `
-      <div class="workflow-row">
-        <div><strong>${escapeHtml(item.query)}</strong><span>${escapeHtml(item.status || 'en attente')}</span></div>
-        <button type="button" class="btn btn-secondary btn-small" data-batch-remove="${idx}"><i data-lucide="x"></i></button>
-      </div>
-    `).join('')
-    : '<div class="muted-line">Aucun terme en file.</div>';
-  batchList.querySelectorAll('[data-batch-remove]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      batchQueue.splice(Number(btn.dataset.batchRemove), 1);
-      renderBatchQueue();
-    });
-  });
+  const active = batchJobActive() || workflowBatchStarting;
+  if (batchCount) batchCount.textContent = `${batchQueue.length} requête${batchQueue.length > 1 ? 's' : ''}`;
+  const summary = document.getElementById('batch-queue-summary');
+  if (summary) summary.textContent = batchQueue.length ? `${batchQueue.length} / 20 requêtes` : 'Prête à être remplie';
+  const progress = document.getElementById('batch-progress');
+  document.getElementById('batch-progress-wrap')?.classList.toggle('hidden', !activeBatchJob);
+  if (progress) { progress.max = Number(activeBatchJob?.total) || 1; progress.value = Number(activeBatchJob?.completed) || 0; }
+  const progressCount = document.getElementById('batch-progress-count');
+  if (progressCount) progressCount.textContent = `${Number(activeBatchJob?.completed) || 0} / ${Number(activeBatchJob?.total) || batchQueue.length}`;
+  const progressLabel = document.getElementById('batch-progress-label');
+  if (progressLabel) progressLabel.textContent = batchPaused ? 'Lot en pause' : activeBatchJob?.status === 'done' ? 'Traitement terminé' : activeBatchJob?.status === 'cancelled' ? 'Lot arrêté' : activeBatchJob?.status === 'interrupted' ? 'Progression conservée sur cet appareil' : 'Traitement en cours';
+  batchList.innerHTML = batchQueue.length ? batchQueue.map((item, index) => `<div class="workflow-row batch-row" data-state="${escapeHtml(item.state || 'pending')}"><span class="batch-position">${String(index + 1).padStart(2, '0')}</span><div class="workflow-row-main"><strong>${escapeHtml(item.query)}</strong><span>${escapeHtml(item.status || 'En attente')}</span></div>${item.state === 'done' ? `<button type="button" class="icon-btn" data-batch-search="${index}" aria-label="Ouvrir la recherche ${escapeHtml(item.query)}" title="Rechercher dans l’onglet Explorer"><i data-lucide="arrow-up-right"></i></button>` : ''}<button type="button" class="icon-btn" data-batch-remove="${index}" aria-label="Retirer ${escapeHtml(item.query)} de la file" title="Retirer de la file" ${active ? 'disabled' : ''}><i data-lucide="x"></i></button></div>`).join('')
+    : workflowEmpty('list-plus', 'Votre file est vide', 'Ajoutez quelques requêtes pour lancer votre premier lot.');
+  batchList.querySelectorAll('[data-batch-remove]').forEach(button => button.addEventListener('click', () => { if (batchJobActive() || workflowBatchStarting) return; batchQueue.splice(Number(button.dataset.batchRemove), 1); activeBatchJob = null; renderBatchQueue(); }));
+  batchList.querySelectorAll('[data-batch-search]').forEach(button => button.addEventListener('click', () => launchWorkflowSearch({ query: batchQueue[Number(button.dataset.batchSearch)].query, config: activeBatchJob?.searchConfig || getCurrentSearchConfig() })));
+  updateBatchControls();
   lucide.createIcons();
 }
 
 function updateBatchControls() {
-  const active = Boolean(activeBatchJobId) && !['done', 'cancelled'].includes(activeBatchJob?.status);
+  const active = batchJobActive();
   btnBatchRun?.classList.toggle('hidden', active);
   btnBatchPause?.classList.toggle('hidden', !active || batchPaused);
   btnBatchResume?.classList.toggle('hidden', !active || !batchPaused);
   btnBatchCancel?.classList.toggle('hidden', !active);
-  if (btnBatchClear) btnBatchClear.disabled = active;
+  if (btnBatchRun) btnBatchRun.disabled = !batchQueue.length || workflowBatchStarting || workflowBatchRestoring;
+  if (btnBatchLoad) btnBatchLoad.disabled = active || workflowBatchStarting || workflowBatchRestoring;
+  if (batchInput) batchInput.disabled = active || workflowBatchStarting || workflowBatchRestoring;
+  if (btnBatchClear) btnBatchClear.disabled = active || workflowBatchStarting || workflowBatchRestoring || !batchQueue.length;
+  if (btnBatchPause) btnBatchPause.disabled = workflowBatchActionPending;
+  if (btnBatchResume) btnBatchResume.disabled = workflowBatchActionPending || batchLoopActive || workflowBatchRestoring;
+  if (btnBatchCancel) btnBatchCancel.disabled = workflowBatchActionPending;
 }
 
 function syncBatchQueueFromJob(job) {
-  activeBatchJob = job;
-  const results = job?.results || [];
-  const errors = job?.errors || [];
-  batchQueue.forEach((item, index) => {
+  if (!job || !Array.isArray(job.queries)) throw new Error('État du lot invalide.');
+  if (job.id === activeBatchJob?.id && Number(job.completed || 0) < Number(activeBatchJob.completed || 0)) {
+    job = { ...activeBatchJob, status: ['paused', 'cancelled'].includes(job.status) ? job.status : activeBatchJob.status };
+  }
+  activeBatchJob = { ...job, searchConfig: activeBatchJob?.searchConfig };
+  const results = job.results || [];
+  const errors = job.errors || [];
+  batchQueue.forEach(item => {
+    const index = job.queries.indexOf(item.query);
+    if (index === -1) return;
     const result = [...results].reverse().find(entry => entry.query === item.query);
     const error = [...errors].reverse().find(entry => entry.query === item.query);
-    if (result) item.status = `${result.imagesCount} photos · ${result.videosCount} vidéos`;
-    else if (error) item.status = `erreur: ${error.error}`;
-    else if (index < Number(job?.completed || 0)) item.status = 'terminé';
-    else if (job?.status === 'paused') item.status = 'en pause';
-    else if (job?.status === 'cancelled') item.status = 'annulé';
-    else item.status = `en attente · ${Number(job?.completed || 0)}/${Number(job?.total || batchQueue.length)}`;
+    if (result) { item.state = 'done'; item.status = `${result.imagesCount} photo${result.imagesCount > 1 ? 's' : ''} · ${result.videosCount} vidéo${result.videosCount > 1 ? 's' : ''}`; }
+    else if (error) { item.state = 'error'; item.status = `Échec : ${error.error}`; }
+    else if (index < Number(job.completed || 0)) { item.state = 'done'; item.status = 'Terminée'; }
+    else { item.state = job.status === 'cancelled' ? 'cancelled' : 'pending'; item.status = job.status === 'paused' || batchPaused ? 'En pause' : job.status === 'cancelled' ? 'Annulée' : 'En attente'; }
   });
   renderBatchQueue();
-  updateBatchControls();
 }
 
 async function continueBatchJob(initialAction = 'resume') {
   if (!activeBatchJobId || batchLoopActive || batchPaused || batchCancelled) return;
   batchLoopActive = true;
+  updateBatchControls();
   let action = initialAction;
   try {
     while (activeBatchJobId && !batchPaused && !batchCancelled) {
-      const response = await fetch(`${API_BASE}/api/queue/jobs/${encodeURIComponent(activeBatchJobId)}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ maxItems: 1 })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const current = batchQueue.find(item => item.query === activeBatchJob?.queries?.[Number(activeBatchJob?.completed || 0)]);
+      if (current) { current.state = 'running'; current.status = 'Recherche en cours…'; renderBatchQueue(); }
+      const data = await workflowRequest(`/api/queue/jobs/${encodeURIComponent(activeBatchJobId)}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxItems: 1 }) });
       syncBatchQueueFromJob(data.job);
-      if (['done', 'cancelled', 'paused'].includes(data.job?.status)) break;
+      if (['done', 'cancelled', 'paused'].includes(data.job.status)) break;
       action = 'resume';
       await new Promise(resolve => setTimeout(resolve, 120));
     }
+    if (activeBatchJob?.status === 'done') {
+      const failures = activeBatchJob.errors?.length || 0;
+      workflowFeedback('batch', `Lot terminé : ${activeBatchJob.completed} requête${activeBatchJob.completed > 1 ? 's' : ''} traitée${activeBatchJob.completed > 1 ? 's' : ''}.${failures ? ` ${failures} en échec ; consultez les détails dans la file.` : ''}`, failures ? 'warning' : 'success');
+      void refreshSearchHistory();
+    }
   } catch (error) {
-    batchQueue.forEach(item => {
-      if (/en attente|en cours/.test(item.status || '')) item.status = `erreur: ${error.message}`;
-    });
+    batchPaused = true;
+    if (error.status === 404) { activeBatchJobId = null; activeBatchJob = { ...activeBatchJob, status: 'interrupted' }; batchPaused = false; }
+    const current = batchQueue.find(item => item.state === 'running');
+    if (current) { current.state = 'error'; current.status = 'Traitement interrompu'; }
+    workflowFeedback('batch', `Le traitement est interrompu. ${error.message} ${activeBatchJobId ? 'Reprenez le lot pour réessayer.' : 'Relancez le lot pour réessayer.'}`, 'error');
     addConsoleLog(`[BATCH] Traitement interrompu : ${error.message}`, 'error');
-    renderBatchQueue();
   } finally {
     batchLoopActive = false;
-    if (['done', 'cancelled'].includes(activeBatchJob?.status) || batchCancelled) {
-      activeBatchJobId = null;
-      batchPaused = false;
-      batchCancelled = false;
+    if (['done', 'cancelled'].includes(activeBatchJob?.status)) {
+      activeBatchJobId = null; batchPaused = false; batchCancelled = false;
     }
-    updateBatchControls();
+    renderBatchQueue();
   }
 }
 
 async function runBatchQueue() {
-  if (batchQueue.length === 0) return;
-  const config = getCurrentSearchConfig();
-  batchQueue.forEach(item => { item.status = 'en attente serveur'; });
-  renderBatchQueue();
+  if (!batchQueue.length || batchJobActive() || workflowBatchStarting || workflowBatchRestoring) return;
+  const queries = (activeBatchJob?.status === 'interrupted' ? batchQueue.filter(item => item.state !== 'done') : batchQueue).map(item => item.query);
+  if (!queries.length) { workflowFeedback('batch', 'Toutes les requêtes de ce lot ont déjà été traitées.', 'success'); return; }
+  const config = activeBatchJob?.status === 'interrupted' && activeBatchJob.searchConfig ? activeBatchJob.searchConfig : getCurrentSearchConfig();
+  const sources = config.checkedSources.filter(source => source !== 'wayback');
+  if (!sources.length) { workflowFeedback('batch', 'Sélectionnez au moins une source autre que Wayback dans l’onglet Explorer.', 'warning'); return; }
+  if ((!config.safeSearch || sources.some(source => getSourceGroup(source) === 'nsfw')) && !config.adultConfirmed) { workflowFeedback('batch', 'Confirmez votre majorité dans l’onglet Explorer avant d’utiliser les sources 18+.', 'warning'); return; }
+  workflowBatchStarting = true;
+  workflowFeedback('batch', 'Création du lot…');
+  updateBatchControls();
   try {
-    const createResponse = await fetch(`${API_BASE}/api/queue/jobs`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ queries: batchQueue.map(item => item.query), sources: config.checkedSources.filter(source => source !== 'wayback').join(','), safe: config.safeSearch, adultConfirmed: config.adultConfirmed === true, media: config.mediaKind, mode: config.matchMode })
-    });
-    const job = await createResponse.json();
-    if (!createResponse.ok) throw new Error(job.error || `HTTP ${createResponse.status}`);
-    activeBatchJobId = job.id;
-    activeBatchJob = job;
-    batchPaused = false;
-    batchCancelled = false;
+    const job = await workflowRequest('/api/queue/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queries, sources: sources.join(','), safe: config.safeSearch, adultConfirmed: config.adultConfirmed === true, media: config.mediaKind, mode: config.matchMode, size: config.sizeVal, type: config.typeVal }) });
+    if (!job.id || !Array.isArray(job.queries)) throw new Error('Le serveur n’a pas créé le lot.');
+    activeBatchJobId = job.id; activeBatchJob = { ...job, searchConfig: config }; batchPaused = false; batchCancelled = false;
     syncBatchQueueFromJob(job);
+    workflowFeedback('batch', 'Le lot est en cours. Vous pouvez le mettre en pause à tout moment.');
     await continueBatchJob('start');
-  } catch (error) {
-    batchQueue.forEach(item => { if (item.status === 'en cours' || item.status === 'en attente serveur') item.status = `erreur: ${error.message}`; });
-  }
-  renderBatchQueue();
+  } catch (error) { workflowFeedback('batch', `Impossible de lancer le lot. ${error.message}`, 'error'); }
+  finally { workflowBatchStarting = false; renderBatchQueue(); }
 }
 
 async function setBatchJobAction(action) {
-  if (!activeBatchJobId) return;
-  if (action === 'resume') {
-    batchPaused = false;
-    updateBatchControls();
-    await continueBatchJob('resume');
-    return;
-  }
+  if (!activeBatchJobId || workflowBatchActionPending) return;
+  if (action === 'resume') { batchPaused = false; workflowFeedback('batch', 'Reprise du traitement…'); await continueBatchJob('resume'); return; }
+  workflowBatchActionPending = true;
   if (action === 'pause') batchPaused = true;
   if (action === 'cancel') batchCancelled = true;
+  updateBatchControls();
   try {
-    const response = await fetch(`${API_BASE}/api/queue/jobs/${encodeURIComponent(activeBatchJobId)}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}'
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const data = await workflowRequest(`/api/queue/jobs/${encodeURIComponent(activeBatchJobId)}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     syncBatchQueueFromJob(data.job);
+    workflowFeedback('batch', action === 'pause' ? 'Le lot est en pause. La requête déjà envoyée peut encore se terminer.' : 'Le lot est arrêté. Les requêtes déjà traitées restent indiquées dans la file.', 'info');
     if (action === 'cancel') activeBatchJobId = null;
   } catch (error) {
-    addConsoleLog(`[BATCH] Action ${action} impossible : ${error.message}`, 'error');
-    if (action === 'pause') batchPaused = false;
-    if (action === 'cancel') batchCancelled = false;
-  } finally {
-    updateBatchControls();
-  }
+    workflowFeedback('batch', `Action impossible. ${error.message}`, 'error');
+    if (action === 'cancel') { batchCancelled = false; batchPaused = true; }
+  } finally { workflowBatchActionPending = false; renderBatchQueue(); }
 }
 
 async function saveMonitor() {
-  if (!lastSearchConfig?.query) {
-    alert('Lancez une recherche avant de la sauvegarder en monitoring.');
-    return;
-  }
+  if (workflowMonitorSaving || workflowMonitorLoading || workflowMonitorBulk || workflowPendingMonitors.size) return;
+  if (!lastSearchConfig?.query) { workflowFeedback('monitor', 'Lancez d’abord une recherche dans l’onglet Explorer, puis revenez créer votre veille.', 'warning'); return; }
   const existing = savedMonitors.find(item => item.query === lastSearchConfig.query);
-  const monitor = {
-    id: existing?.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    query: lastSearchConfig.query,
-    config: lastSearchConfig,
-    lastRunAt: new Date().toISOString(),
-    lastImages: allImages.length,
-    lastVideos: allVideos.length,
-    enabled: true,
-    intervalMinutes: existing?.intervalMinutes || 60,
-    newOnly: existing?.newOnly !== false,
-    baselineItems: [...allImages, ...allVideos].slice(0, 1000).map(item => ({
-      type: item.type,
-      visualSignature: item.visualSignature,
-      url: item.url,
-      link: item.link,
-      thumbnail: item.thumbnail
-    }))
-  };
+  if (existing && !window.confirm(`Mettre à jour la veille « ${existing.query} » avec les résultats et paramètres actuels ?`)) return;
+  if (!existing && savedMonitors.length >= 50) { workflowFeedback('monitor', 'La limite de 50 veilles est atteinte. Supprimez une veille avant d’en créer une autre.', 'warning'); return; }
+  workflowMonitorSaving = true;
+  btnMonitorSave.disabled = true;
+  workflowFeedback('monitor', 'Enregistrement de la veille…');
   try {
-    const response = await fetch(`${API_BASE}/api/monitors`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(monitor) });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const saved = await response.json();
+    const monitor = { query: lastSearchConfig.query, config: lastSearchConfig, lastRunAt: new Date().toISOString(), lastImages: allImages.length, lastVideos: allVideos.length, enabled: existing ? existing.enabled : true, intervalMinutes: existing?.intervalMinutes || Number(document.getElementById('monitor-default-interval')?.value || 60), newOnly: existing?.newOnly !== false, baselineItems: [...allImages, ...allVideos].slice(0, 1000).map(item => ({ type: item.type, visualSignature: item.visualSignature, url: item.url, link: item.link, thumbnail: item.thumbnail })) };
+    const saved = await workflowRequest('/api/monitors', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(monitor) });
+    if (!saved.id) throw new Error('La veille reçue est invalide.');
     savedMonitors = [saved, ...savedMonitors.filter(item => item.id !== saved.id)].slice(0, 50);
-    localStorage.setItem('mediagatherer_monitors', JSON.stringify(savedMonitors));
+    workflowFeedback('monitor', `Veille « ${saved.query} » ${existing ? 'mise à jour' : 'créée'}.`, 'success');
+    workflowStore('mediagatherer_monitors', savedMonitors, 'monitor');
     renderMonitors();
-  } catch (error) {
-    addConsoleLog(`[VEILLE] Sauvegarde impossible : ${error.message}`, 'error');
-  }
+  } catch (error) { workflowFeedback('monitor', `Enregistrement impossible. ${error.message}`, 'error'); }
+  finally { workflowMonitorSaving = false; btnMonitorSave.disabled = false; }
 }
 
 async function loadMonitors() {
-  try {
-    const response = await fetch(`${API_BASE}/api/monitors`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const serverItems = (await response.json()).items || [];
-    savedMonitors = [...serverItems, ...savedMonitors].filter((item, index, rows) => index === rows.findIndex(candidate => candidate.id === item.id || candidate.query === item.query)).slice(0, 50);
-    localStorage.setItem('mediagatherer_monitors', JSON.stringify(savedMonitors));
-  } catch {
-    // Keep offline fallback.
-  }
+  if (workflowMonitorLoading || workflowMonitorSaving || workflowMonitorBulk || workflowPendingMonitors.size) return;
+  workflowMonitorLoading = true;
   renderMonitors();
+  document.getElementById('btn-monitor-refresh')?.setAttribute('disabled', '');
+  monitorList?.setAttribute('aria-busy', 'true');
+  try {
+    await ensureRuntimeStatus();
+    const data = await workflowRequest('/api/monitors');
+    if (!Array.isArray(data.items)) throw new Error('Liste des veilles reçue invalide.');
+    const missingLocal = runtimePersistentStorage ? [] : savedMonitors.filter(item => !data.items.some(server => server.id === item.id || server.query === item.query))
+      .map(item => ({ ...item, localOnly: true }));
+    savedMonitors = [...data.items, ...missingLocal].slice(0, 50);
+    workflowFeedback('monitor', missingLocal.length ? 'Le stockage serveur est temporaire. Certaines veilles restent sur cet appareil : restaurez-les pour reprendre leurs vérifications.' : '', missingLocal.length ? 'warning' : 'info');
+    workflowStore('mediagatherer_monitors', savedMonitors, 'monitor');
+  } catch (error) { workflowFeedback('monitor', `Synchronisation impossible. La dernière copie reste visible. ${error.message}`, 'warning'); }
+  finally { workflowMonitorLoading = false; monitorList?.removeAttribute('aria-busy'); document.getElementById('btn-monitor-refresh')?.removeAttribute('disabled'); renderMonitors(); }
+}
+
+async function restoreSavedMonitor(id) {
+  const item = savedMonitors.find(monitor => monitor.id === id && monitor.localOnly);
+  if (!item || workflowPendingMonitors.has(id)) return;
+  workflowPendingMonitors.add(id); renderMonitors();
+  try {
+    const saved = await workflowRequest('/api/monitors', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      query: item.query, config: item.config, enabled: item.enabled, intervalMinutes: item.intervalMinutes, newOnly: item.newOnly,
+      lastRunAt: item.lastRunAt, lastImages: item.lastImages, lastVideos: item.lastVideos,
+      baselineItems: (item.lastMediaKeys || []).map(visualSignature => ({ visualSignature }))
+    }) });
+    if (!saved.id) throw new Error('La veille reçue est invalide.');
+    savedMonitors = [saved, ...savedMonitors.filter(monitor => monitor.id !== id && monitor.id !== saved.id)];
+    workflowFeedback('monitor', `Veille « ${saved.query} » restaurée sur le serveur.`, 'success');
+    workflowStore('mediagatherer_monitors', savedMonitors, 'monitor');
+  } catch (error) { workflowFeedback('monitor', `Restauration impossible. ${error.message}`, 'error'); }
+  finally { workflowPendingMonitors.delete(id); renderMonitors(); }
 }
 
 function renderMonitors() {
   if (!monitorList) return;
+  const query = normalizeSearchTerm(document.getElementById('monitor-query')?.value || '');
+  const status = document.getElementById('monitor-status')?.value || 'all';
+  const newCount = item => Number(item.newImages || 0) + Number(item.newVideos || 0);
+  const filtered = savedMonitors.filter(item => normalizeSearchTerm(item.query).includes(query) && (status === 'all' || (status === 'enabled' && item.enabled && !item.localOnly) || (status === 'paused' && (!item.enabled || item.localOnly)) || (status === 'new' && newCount(item) > 0) || (status === 'error' && item.lastError)));
   if (monitorCount) monitorCount.textContent = `${savedMonitors.length} veille${savedMonitors.length > 1 ? 's' : ''}`;
-  monitorList.innerHTML = savedMonitors.length
-    ? savedMonitors.map(item => `
-      <div class="workflow-row monitor-row">
-        <div class="monitor-main">
-          <strong>${escapeHtml(item.query)}</strong>
-          <span>${item.lastImages || 0} photos · ${item.lastVideos || 0} vidéos · ${item.lastRunAt ? new Date(item.lastRunAt).toLocaleString() : 'jamais vérifiée'}</span>
-          <small class="${item.lastError ? 'monitor-error' : 'monitor-diff'}">${item.lastError
-            ? escapeHtml(item.lastError)
-            : `${Number(item.newImages || 0) + Number(item.newVideos || 0)} nouveau${Number(item.newImages || 0) + Number(item.newVideos || 0) > 1 ? 'x' : ''} · prochaine vérification ${item.enabled && item.nextRunAt ? new Date(item.nextRunAt).toLocaleString() : 'désactivée'}`}</small>
-          ${(item.lastNewItems || []).length ? `<div class="monitor-new-list">${item.lastNewItems.slice(0, 6).map(media => {
-            const url = safeHttpUrl(media.link || media.url || '');
-            return url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(media.title || media.sourceId || 'Nouveau média')}</a>` : '';
-          }).join('')}</div>` : ''}
-        </div>
-        <div class="monitor-controls">
-          <label class="monitor-toggle"><input type="checkbox" data-monitor-enabled="${escapeHtml(item.id)}" ${item.enabled ? 'checked' : ''}><span>Auto</span></label>
-          <label class="sr-only" for="monitor-interval-${escapeHtml(item.id)}">Fréquence</label>
-          <select id="monitor-interval-${escapeHtml(item.id)}" data-monitor-interval="${escapeHtml(item.id)}" title="Fréquence de vérification">
-            ${[
-              [15, '15 min'], [30, '30 min'], [60, '1 h'], [180, '3 h'],
-              [360, '6 h'], [720, '12 h'], [1440, '1 jour'], [10080, '1 semaine']
-            ].map(([minutes, label]) => `<option value="${minutes}" ${Number(item.intervalMinutes || 60) === minutes ? 'selected' : ''}>${label}</option>`).join('')}
-          </select>
-          <button type="button" class="icon-btn" data-monitor-run="${escapeHtml(item.id)}" title="Vérifier maintenant" aria-label="Vérifier cette veille maintenant"><i data-lucide="refresh-cw"></i></button>
-          <button type="button" class="icon-btn" data-monitor-delete="${escapeHtml(item.id)}" title="Supprimer" aria-label="Supprimer cette veille"><i data-lucide="trash-2"></i></button>
-        </div>
-      </div>
-    `).join('')
-    : '<div class="muted-line">Aucune veille sauvegardée.</div>';
-  monitorList.querySelectorAll('[data-monitor-run]').forEach(btn => {
-    btn.addEventListener('click', () => void runSavedMonitor(btn.dataset.monitorRun, { manual: true }));
-  });
-  monitorList.querySelectorAll('[data-monitor-enabled]').forEach(input => {
-    input.addEventListener('change', () => void patchSavedMonitor(input.dataset.monitorEnabled, { enabled: input.checked }));
-  });
-  monitorList.querySelectorAll('[data-monitor-interval]').forEach(select => {
-    select.addEventListener('change', () => void patchSavedMonitor(select.dataset.monitorInterval, { intervalMinutes: Number(select.value) }));
-  });
-  monitorList.querySelectorAll('[data-monitor-delete]').forEach(button => {
-    button.addEventListener('click', () => void deleteSavedMonitor(button.dataset.monitorDelete));
-  });
+  const active = savedMonitors.filter(item => item.enabled && !item.localOnly).length;
+  const locked = workflowMonitorLoading || workflowMonitorBulk;
+  if (btnMonitorSave) btnMonitorSave.disabled = locked || workflowMonitorSaving || workflowPendingMonitors.size > 0;
+  document.getElementById('btn-monitor-refresh')?.toggleAttribute('disabled', locked || workflowMonitorSaving || workflowPendingMonitors.size > 0);
+  const activeCount = document.getElementById('monitor-active-count');
+  if (activeCount) activeCount.textContent = `${active} active${active > 1 ? 's' : ''} · ${savedMonitors.length - active} en pause${filtered.length !== savedMonitors.length ? ` · ${filtered.length} affichée(s)` : ''}`;
+  if (btnMonitorRun) btnMonitorRun.disabled = !savedMonitors.some(item => !item.localOnly) || locked || workflowPendingMonitors.size > 0;
+  if (btnMonitorClear) btnMonitorClear.disabled = !savedMonitors.length || locked || workflowPendingMonitors.size > 0;
+  monitorList.innerHTML = filtered.length ? filtered.map(item => {
+    const busy = workflowPendingMonitors.has(item.id);
+    const badge = busy ? 'En cours…' : item.localOnly ? 'À restaurer' : item.lastError ? 'À vérifier' : item.enabled ? 'Active' : 'En pause';
+    return `<article class="workflow-row monitor-row" aria-busy="${busy}" data-state="${item.localOnly ? 'local' : item.lastError ? 'error' : item.enabled ? 'enabled' : 'paused'}">
+      <div class="workflow-row-icon"><i data-lucide="${busy ? 'loader-2' : 'radar'}"></i></div>
+      <div class="monitor-main workflow-row-main"><div class="monitor-title"><strong>${escapeHtml(item.query)}</strong><span class="workflow-status">${badge}</span></div><span>${Number(item.lastImages || 0)} photos · ${Number(item.lastVideos || 0)} vidéos · ${escapeHtml(workflowDate(item.lastRunAt, 'Pas encore vérifiée'))}</span><small class="${item.lastError ? 'monitor-error' : 'monitor-diff'}">${item.localOnly ? 'Conservée sur cet appareil. Restaurez-la pour reprendre les vérifications.' : item.lastError ? escapeHtml(item.lastError) : `${newCount(item)} nouveau${newCount(item) > 1 ? 'x' : ''} média${newCount(item) > 1 ? 's' : ''}${item.enabled && item.nextRunAt ? ` · Prochaine vérification : ${escapeHtml(workflowDate(item.nextRunAt))}` : ' · Vérification automatique en pause'}`}</small>
+      ${(item.lastNewItems || []).length ? `<div class="monitor-new-list">${item.lastNewItems.slice(0, 4).map(media => { const url = safeHttpUrl(media.link || media.url || ''); return url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer"><i data-lucide="arrow-up-right"></i>${escapeHtml(media.title || media.sourceId || 'Nouveau média')}</a>` : ''; }).join('')}</div>` : ''}</div>
+      <div class="monitor-controls"><label class="monitor-toggle"><input type="checkbox" data-monitor-enabled="${escapeHtml(item.id)}" ${item.enabled ? 'checked' : ''} ${busy || locked || item.localOnly ? 'disabled' : ''}><span>Automatique</span></label><label class="sr-only" for="monitor-interval-${escapeHtml(item.id)}">Fréquence de la veille ${escapeHtml(item.query)}</label><select id="monitor-interval-${escapeHtml(item.id)}" data-monitor-interval="${escapeHtml(item.id)}" ${busy || locked || item.localOnly ? 'disabled' : ''}>${[[15, '15 min'], [30, '30 min'], [60, '1 heure'], [180, '3 heures'], [360, '6 heures'], [720, '12 heures'], [1440, '1 jour'], [10080, '1 semaine']].map(([minutes, label]) => `<option value="${minutes}" ${Number(item.intervalMinutes || 60) === minutes ? 'selected' : ''}>${label}</option>`).join('')}</select><div class="workflow-row-actions"><button type="button" class="icon-btn" data-monitor-search="${escapeHtml(item.id)}" title="Ouvrir la recherche" aria-label="Ouvrir la recherche ${escapeHtml(item.query)}"><i data-lucide="arrow-up-right"></i></button>${item.localOnly ? `<button type="button" class="btn btn-secondary btn-small" data-monitor-restore="${escapeHtml(item.id)}" ${busy || locked ? 'disabled' : ''}><i data-lucide="rotate-ccw"></i><span>Restaurer</span></button>` : `<button type="button" class="icon-btn" data-monitor-run="${escapeHtml(item.id)}" title="Vérifier maintenant" aria-label="Vérifier la veille ${escapeHtml(item.query)}" ${busy || locked ? 'disabled' : ''}><i data-lucide="${busy ? 'loader-2' : 'refresh-cw'}"></i></button>`}<button type="button" class="icon-btn" data-monitor-delete="${escapeHtml(item.id)}" title="Supprimer la veille" aria-label="Supprimer la veille ${escapeHtml(item.query)}" ${busy || locked ? 'disabled' : ''}><i data-lucide="trash-2"></i></button></div></div>
+    </article>`;
+  }).join('') : workflowEmpty(savedMonitors.length ? 'search-x' : 'radar', savedMonitors.length ? 'Aucune veille correspondante' : 'Ne passez plus à côté des nouveautés', savedMonitors.length ? 'Modifiez le terme ou le statut pour retrouver vos veilles.' : 'Lancez une recherche dans l’onglet Explorer, puis sauvegardez-la ici pour suivre ses nouveaux résultats.');
+  monitorList.querySelectorAll('[data-monitor-restore]').forEach(button => button.addEventListener('click', () => void restoreSavedMonitor(button.dataset.monitorRestore)));
+  monitorList.querySelectorAll('[data-monitor-search]').forEach(button => button.addEventListener('click', () => launchWorkflowSearch(savedMonitors.find(item => item.id === button.dataset.monitorSearch))));
+  monitorList.querySelectorAll('[data-monitor-run]').forEach(button => button.addEventListener('click', () => void runSavedMonitor(button.dataset.monitorRun, { manual: true })));
+  monitorList.querySelectorAll('[data-monitor-enabled]').forEach(input => input.addEventListener('change', () => void patchSavedMonitor(input.dataset.monitorEnabled, { enabled: input.checked })));
+  monitorList.querySelectorAll('[data-monitor-interval]').forEach(select => select.addEventListener('change', () => void patchSavedMonitor(select.dataset.monitorInterval, { intervalMinutes: Number(select.value) })));
+  monitorList.querySelectorAll('[data-monitor-delete]').forEach(button => button.addEventListener('click', () => void deleteSavedMonitor(button.dataset.monitorDelete)));
   lucide.createIcons();
 }
 
 async function patchSavedMonitor(id, patch) {
+  if (workflowPendingMonitors.has(id) || workflowMonitorLoading || workflowMonitorBulk) return;
+  workflowPendingMonitors.add(id); renderMonitors();
   try {
-    const response = await fetch(`${API_BASE}/api/monitors/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const data = await workflowRequest(`/api/monitors/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+    if (!data.id) throw new Error('La veille reçue est invalide.');
     savedMonitors = savedMonitors.map(item => item.id === id ? data : item);
-    localStorage.setItem('mediagatherer_monitors', JSON.stringify(savedMonitors));
-    renderMonitors();
-  } catch (error) {
-    addConsoleLog(`[VEILLE] Mise à jour impossible : ${error.message}`, 'error');
-    await loadMonitors();
-  }
+    workflowFeedback('monitor', 'Les paramètres de la veille ont été enregistrés.', 'success');
+    workflowStore('mediagatherer_monitors', savedMonitors, 'monitor');
+  } catch (error) { workflowFeedback('monitor', `Mise à jour impossible. ${error.message}`, 'error'); }
+  finally { workflowPendingMonitors.delete(id); renderMonitors(); }
 }
 
 async function deleteSavedMonitor(id) {
+  const monitor = savedMonitors.find(item => item.id === id);
+  if (!monitor || workflowPendingMonitors.has(id) || workflowMonitorLoading || workflowMonitorBulk || !window.confirm(`Supprimer la veille « ${monitor.query} » ?`)) return;
+  workflowPendingMonitors.add(id); renderMonitors();
   try {
-    const response = await fetch(`${API_BASE}/api/monitors/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!response.ok && response.status !== 404) throw new Error(`HTTP ${response.status}`);
+    if (!monitor.localOnly) await workflowRequest(`/api/monitors/${encodeURIComponent(id)}`, { method: 'DELETE' });
     savedMonitors = savedMonitors.filter(item => item.id !== id);
-    localStorage.setItem('mediagatherer_monitors', JSON.stringify(savedMonitors));
-    renderMonitors();
-  } catch (error) {
-    addConsoleLog(`[VEILLE] Suppression impossible : ${error.message}`, 'error');
-  }
+    workflowFeedback('monitor', 'La veille a été supprimée.', 'success');
+    workflowStore('mediagatherer_monitors', savedMonitors, 'monitor');
+  } catch (error) { workflowFeedback('monitor', `Suppression impossible. ${error.message}`, 'error'); }
+  finally { workflowPendingMonitors.delete(id); renderMonitors(); }
 }
 
 async function runSavedMonitor(id, options = {}) {
   const monitor = savedMonitors.find(item => item.id === id);
-  if (!monitor) return null;
+  if (!monitor || monitor.localOnly || workflowPendingMonitors.has(id) || workflowMonitorLoading) return null;
+  workflowPendingMonitors.add(id); renderMonitors();
+  if (options.manual) workflowFeedback('monitor', `Vérification de « ${monitor.query} »…`);
   try {
-    const response = await fetch(`${API_BASE}/api/monitors/${encodeURIComponent(id)}/run`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}'
-    });
+    const response = await fetch(`${API_BASE}/api/monitors/${encodeURIComponent(id)}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      if (data.monitor) {
-        savedMonitors = savedMonitors.map(item => item.id === id ? data.monitor : item);
-        localStorage.setItem('mediagatherer_monitors', JSON.stringify(savedMonitors));
-        renderMonitors();
-      }
-      throw new Error(data.error || `HTTP ${response.status}`);
-    }
-    savedMonitors = savedMonitors.map(item => item.id === id ? data.monitor : item);
-    localStorage.setItem('mediagatherer_monitors', JSON.stringify(savedMonitors));
-    renderMonitors();
-    const newCount = Number(data.monitor?.newImages || 0) + Number(data.monitor?.newVideos || 0);
-    addConsoleLog(`[VEILLE] ${monitor.query} : ${newCount} nouveau${newCount > 1 ? 'x' : ''} média${newCount > 1 ? 's' : ''}.`, newCount ? 'success' : 'info');
+    if (data.monitor) { savedMonitors = savedMonitors.map(item => item.id === id ? data.monitor : item); workflowStore('mediagatherer_monitors', savedMonitors, 'monitor'); }
+    if (!response.ok) throw new Error(data.error || `Erreur HTTP ${response.status}`);
+    if (!data.monitor?.id) throw new Error('Résultat de vérification invalide.');
+    const count = Number(data.monitor.newImages || 0) + Number(data.monitor.newVideos || 0);
+    if (options.manual) workflowFeedback('monitor', `« ${monitor.query} » : ${count ? `${count} nouveau${count > 1 ? 'x' : ''} média${count > 1 ? 's' : ''} détecté${count > 1 ? 's' : ''}.` : 'aucune nouveauté depuis la dernière vérification.'}`, 'success');
     return data.monitor;
   } catch (error) {
-    if (options.manual) addConsoleLog(`[VEILLE] Vérification impossible : ${error.message}`, 'error');
+    workflowFeedback('monitor', `Vérification de « ${monitor.query} » impossible. ${error.message}`, 'error');
+    addConsoleLog(`[VEILLE] Vérification impossible : ${error.message}`, 'error');
     return null;
-  }
+  } finally { workflowPendingMonitors.delete(id); renderMonitors(); }
 }
 
 async function checkDueMonitors() {
-  if (monitorSchedulerRunning || document.hidden || navigator.onLine === false) return;
+  if (monitorSchedulerRunning || document.hidden || navigator.onLine === false || workflowPendingMonitors.size || workflowMonitorBulk || workflowMonitorLoading || workflowMonitorSaving) return;
   monitorSchedulerRunning = true;
   try {
-    const response = await fetch(`${API_BASE}/api/monitors?due=true`);
-    if (!response.ok) return;
-    const dueItems = (await response.json()).items || [];
+    const data = await workflowRequest('/api/monitors?due=true');
+    const dueItems = Array.isArray(data.items) ? data.items : [];
     if (dueItems[0]) await runSavedMonitor(dueItems[0].id);
   } catch {
     // The scheduler resumes automatically when the local API is reachable again.
-  } finally {
-    monitorSchedulerRunning = false;
-  }
+  } finally { monitorSchedulerRunning = false; }
 }
 
 function startMonitorScheduler() {
   if (monitorSchedulerTimer) clearInterval(monitorSchedulerTimer);
   monitorSchedulerTimer = setInterval(() => void checkDueMonitors(), 30000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void checkDueMonitors();
-  });
+  if (workflowVisibilityListener) document.removeEventListener('visibilitychange', workflowVisibilityListener);
+  workflowVisibilityListener = () => { if (!document.hidden) void checkDueMonitors(); };
+  document.addEventListener('visibilitychange', workflowVisibilityListener);
   void checkDueMonitors();
 }
 
@@ -3217,7 +3660,7 @@ function renderAccountsDashboard() {
         </a>
         <button class="btn btn-primary btn-small" data-account-url="${escapeHtml(account.url)}" ${account.loading || account.canScrape === false ? 'disabled' : ''}>
           <i data-lucide="${account.loading ? 'loader-2' : 'download'}"></i>
-          <span>${account.canScrape === false ? 'CDN ignoré' : (account.loading ? 'Aspiration...' : 'Aspirer')}</span>
+          <span>${account.canScrape === false ? 'CDN ignoré' : (account.loading ? 'Recherche...' : 'Aspirer')}</span>
         </button>
       </div>
     `;
@@ -3571,73 +4014,55 @@ async function fetchWaybackArchiveSearch(query, signal = null) {
 // ----------------------------------------------------
 // SEARCH FORM SUBMISSION
 // ----------------------------------------------------
+function sourcesForRetry() {
+  return (lastSearchConfig?.checkedSources || []).filter(id => !sourceDiagnostics[id]?.success);
+}
+
 async function runSearchWithCurrentControls(options = {}) {
-  const query = searchInput.value.trim();
-  if (!query) return;
+  const config = getCurrentSearchConfig();
+  const { query, safeSearch, adultConfirmed, riskMode, matchMode, accountMode, mediaKind, sizeVal, typeVal } = config;
+  if (!query) { searchInput.value = ''; searchInput.reportValidity(); return; }
+  const retry = options.retryFailed === true;
+  if (retry && (!lastSearchConfig || searchSnapshotKey(config) !== searchSnapshotKey(lastSearchConfig)
+    || query !== lastSearchConfig.query || matchMode !== lastSearchConfig.matchMode)) {
+    window.showNotice?.('Les paramètres ont changé. Lancez une nouvelle recherche.');
+    return;
+  }
   const appendResults = options.append === true;
   const parentQuery = String(options.aliasOf || currentSearchQuery || query).trim();
   const parentSearchConfig = appendResults && lastSearchConfig
     ? { ...lastSearchConfig, query: parentQuery }
     : null;
-  
-  // Read checked sources
-  const checkedSources = [];
-  const checkboxes = document.querySelectorAll('.sources-list input[type="checkbox"]');
-  checkboxes.forEach(cb => {
-    if (cb.checked) checkedSources.push(cb.value);
-  });
-  
+  const checkedSources = retry ? sourcesForRetry() : config.checkedSources;
   if (checkedSources.length === 0) {
-    alert("Veuillez sélectionner au moins une source à interroger.");
+    document.getElementById('sources-panel').showModal();
+    document.getElementById('selection-total').textContent = 'Sélectionnez au moins une source.';
     return;
   }
   
   const queryWayback = checkedSources.includes('wayback');
   const serverSources = checkedSources.filter(src => src !== 'wayback');
   
-  // Prepare UI
-  const safeSearch = safeSearchToggle ? safeSearchToggle.checked : true;
-  const adultConfirmed = adultConfirmedToggle ? adultConfirmedToggle.checked : false;
   const requestsAdultSources = !safeSearch || checkedSources.some(source => getSourceGroup(source) === 'nsfw');
   if (requestsAdultSources && !adultConfirmed) {
     alert('Confirmez que vous avez 18 ans avant d utiliser les sources NSFW publiques.');
     adultConfirmedToggle?.focus();
     return;
   }
-  const riskMode = safetyRiskMode ? safetyRiskMode.value : 'cautious';
-  const matchMode = searchMatchMode ? searchMatchMode.value : 'smart';
-  const exactMode = matchMode === 'strict';
-  const accountMode = accountScrapeMode ? accountScrapeMode.value : 'complete';
-  const mediaKind = mediaKindMode ? mediaKindMode.value : 'both';
-  const sizeVal = document.getElementById('filter-size').value;
-  const typeVal = document.getElementById('filter-type').value;
-  const colorVal = '';
   stopAutoRefresh();
   const { controller, token } = beginSearchSession();
   const { signal } = controller;
   currentSearchQuery = query;
-  const searchConfig = {
-    query,
-    checkedSources,
-    safeSearch,
-    adultConfirmed,
-    riskMode,
-    matchMode,
-    exactMode,
-    accountMode,
-    mediaKind,
-    startedAt: new Date().toISOString(),
-    lastRefreshAt: '',
-    sizeVal,
-    typeVal,
-    colorVal
-  };
+  const searchConfig = { ...config, startedAt: new Date().toISOString(), lastRefreshAt: '' };
+  if (retry) searchConfig.fresh = true;
   if (appendResults) {
     searchConfig.append = true;
     searchConfig.parentQuery = parentQuery;
   }
   searchConfigGuards.set(searchConfig, () => isActiveSearch(token, signal));
   lastSearchConfig = searchConfig;
+  document.body.dataset.results = 'true';
+  delete document.body.dataset.cancelled;
   
   statusConsoleWrapper.classList.remove('hidden');
   addConsoleLog(`Initialisation de la recherche pour : "${query}"`, 'info');
@@ -3651,16 +4076,17 @@ async function runSearchWithCurrentControls(options = {}) {
     addConsoleLog(`Filtres média actifs : taille="${sizeVal || 'toutes'}", type="${typeVal || 'tous'}"`, 'info');
   }
   if (appendResults) addConsoleLog(`[ALIAS] Fusion des resultats de "${query}" avec "${parentQuery}".`, 'info');
-  else renderLoading();
-  
-  // Reset and set status dots to loading
-  resetAllStatusDots();
+  else if (!retry || (!allImages.length && !allVideos.length)) renderLoading();
+
+  if (!retry) resetAllStatusDots();
   checkedSources.forEach(src => {
+    if (retry) delete sourceDiagnostics[src];
     updateSourceStatusDot(src, 'loading');
   });
+  if (retry) renderInsights();
   
   // Reset counts only for a replacement search. Alias merge keeps the current workspace.
-  if (!appendResults) {
+  if (!appendResults && !retry) {
     setShowingFavorites(false, { log: false, render: false });
     allImages = [];
     allVideos = [];
@@ -3685,12 +4111,13 @@ async function runSearchWithCurrentControls(options = {}) {
     selectedWaybackYear = 'all';
   }
 
-  let serverData = { images: [], videos: [], status: {} };
+  window.syncExplorer?.();
+  const serverData = { images: retry ? [...allImages] : [], videos: retry ? [...allVideos] : [], status: {} };
   let waybackData = { images: [], videos: [], success: false };
-  let domainSeedData = { images: [], videos: [] };
+  let domainSeedData = serverData;
   
   try {
-    const restoredSnapshot = await restoreSearchSnapshot(lastSearchConfig);
+    const restoredSnapshot = retry ? {} : await restoreSearchSnapshot(lastSearchConfig);
     assertActiveSearch(token, signal);
     if (restoredSnapshot.images || restoredSnapshot.videos) {
       addConsoleLog(`[CACHE LOCAL] ${restoredSnapshot.images} photos et ${restoredSnapshot.videos} vidéos restaurées pendant la recherche des nouveautés.`, 'success');
@@ -3722,6 +4149,7 @@ async function runSearchWithCurrentControls(options = {}) {
       } catch (sourceError) {
         if (isSearchAbort(sourceError, signal)) throw sourceError;
         recordSourceFetchError(source, sourceError);
+        window.syncExplorer?.();
         logSourceStatus(source, { success: false, error: sourceError.message });
       }
     };
@@ -3737,6 +4165,8 @@ async function runSearchWithCurrentControls(options = {}) {
       }
     });
 
+    // Catch worker rejections even if Wayback discovery is cancelled first.
+    const serverCompletion = Promise.allSettled(serverTasks);
     let waybackHostDomains = [];
     if (queryWayback) {
       waybackHostDomains = await discoverWaybackHostsFrontend(query, riskMode, signal);
@@ -3745,13 +4175,13 @@ async function runSearchWithCurrentControls(options = {}) {
 
     if (queryWayback && serverTasks.length > 0) {
       await Promise.race([
-        Promise.allSettled(serverTasks),
+        serverCompletion,
         abortableDelay(2500, signal)
       ]);
       assertActiveSearch(token, signal);
     }
 
-    if (queryWayback && (domainSeedData.images.length + domainSeedData.videos.length === 0)) {
+    if (queryWayback && !retry && (domainSeedData.images.length + domainSeedData.videos.length === 0)) {
       addConsoleLog('[WAYBACK] Découverte de domaines complémentaires...', 'info');
       const seedResponse = await fetch(buildSearchUrl(searchConfig, 'duckduckgo,wikimedia'), { signal });
       if (seedResponse.ok) {
@@ -3783,9 +4213,9 @@ async function runSearchWithCurrentControls(options = {}) {
       renderWaybackExplorer();
     }
 
-    await Promise.allSettled(serverTasks);
+    await serverCompletion;
     assertActiveSearch(token, signal);
-    addConsoleLog('=== BILAN DE L\'ASPIRATION ===', 'info');
+    addConsoleLog('=== BILAN DE LA RECHERCHE ===', 'info');
     
     if (queryWayback) {
       if (waybackData.success) {
@@ -3812,7 +4242,8 @@ async function runSearchWithCurrentControls(options = {}) {
     }
 
     assertActiveSearch(token, signal);
-    addConsoleLog(`Aspiration terminée. Total: ${allImages.length} photos, ${allVideos.length} vidéos.`, 'success');
+    renderInsights();
+    addConsoleLog(`Recherche terminée. Total: ${allImages.length} photos, ${allVideos.length} vidéos.`, 'success');
     await persistCurrentSearchSnapshot(searchConfig);
     assertActiveSearch(token, signal);
     await recordCompletedSearch(searchConfig, {
@@ -3825,7 +4256,7 @@ async function runSearchWithCurrentControls(options = {}) {
   } catch (error) {
     if (isSearchAbort(error, signal)) return;
     const networkHint = error instanceof TypeError || /NetworkError|Failed to fetch|fetch resource/i.test(error.message || '')
-      ? ' Impossible de joindre le serveur local. Lancez "npm start" puis ouvrez http://localhost:3000.'
+      ? ' Vérifiez votre connexion et la disponibilité du serveur.'
       : '';
     addConsoleLog(`Erreur lors de la recherche : ${error.message}.${networkHint}`, 'error');
     checkedSources.forEach(src => {
@@ -3854,6 +4285,8 @@ async function runSearchWithCurrentControls(options = {}) {
     if (activeSearchController === controller) {
       activeSearchController = null;
       setSearchRunningState(false);
+      if (searchConfig.semantic) applyFilters();
+      else if (!filteredImages.length || !filteredVideos.length) renderMedia();
     }
   }
 }
@@ -3896,7 +4329,7 @@ function renderMedia() {
         <div class="media-card-img-wrapper">
           ${previewMarkup}
           <div class="card-overlay">
-            <button class="overlay-btn"><i data-lucide="eye"></i></button>
+            <button class="overlay-btn" tabindex="-1" aria-hidden="true"><i data-lucide="eye"></i></button>
           </div>
         </div>
         <div class="media-card-details">
@@ -3907,6 +4340,8 @@ function renderMedia() {
       
       // Toggle favorite click event
       const favBtn = card.querySelector('.card-fav-btn');
+      card.toggleAttribute('data-local', img.sourceId === 'selection');
+      favBtn.dataset.url = img.url;
       favBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         toggleFavorite(img, favBtn);
@@ -3922,7 +4357,7 @@ function renderMedia() {
       card.tabIndex = 0;
       card.setAttribute('role', 'button');
       card.addEventListener('click', () => openLightbox(img, card));
-      card.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openLightbox(img, card); } });
+      card.addEventListener('keydown', event => { if (event.target !== card) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openLightbox(img, card); } });
       imagesGrid.appendChild(card);
     });
   }
@@ -3951,7 +4386,7 @@ function renderMedia() {
         <div class="media-card-img-wrapper">
           ${previewMarkup}
           <div class="card-overlay">
-            <button class="overlay-btn"><i data-lucide="play"></i></button>
+            <button class="overlay-btn" tabindex="-1" aria-hidden="true"><i data-lucide="play"></i></button>
           </div>
         </div>
         <div class="media-card-details">
@@ -3962,6 +4397,7 @@ function renderMedia() {
       
       // Toggle favorite click event
       const favBtn = card.querySelector('.card-fav-btn');
+      favBtn.dataset.url = vid.url;
       favBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         toggleFavorite(vid, favBtn);
@@ -3973,7 +4409,7 @@ function renderMedia() {
       card.tabIndex = 0;
       card.setAttribute('role', 'button');
       card.addEventListener('click', () => openVideoModal(vid, card));
-      card.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openVideoModal(vid, card); } });
+      card.addEventListener('keydown', event => { if (event.target !== card) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openVideoModal(vid, card); } });
       videosGrid.appendChild(card);
     });
   }
@@ -3983,6 +4419,9 @@ function renderMedia() {
   
   // Update stats breakdown dashboard
   updateStatsDashboard();
+  window.syncExplorer?.();
+  window.syncLibrary?.();
+  window.MediaDuplicates?.refresh();
 }
 
 // Helper: Escape HTML to prevent XSS
@@ -4136,12 +4575,12 @@ function renderWaybackExplorer() {
 }
 
 function applyFilters() {
-  const textTerm = filterInput.value.toLowerCase().trim();
+  const textTerm = normalizeSearchTerm(filterInput.value);
   const sourceTerm = document.getElementById('source-filter').value.toLowerCase().trim();
   const base = currentFilterBase();
   const hasMultiSourceFilter = selectedSourceFilters.size > 0;
   const matchesActiveFilters = item => {
-    const searchableText = `${item.title || ''} ${item.source || ''}`.toLowerCase();
+    const searchableText = normalizeSearchTerm(`${item.title || ''} ${item.source || ''} ${item.topics || ''}`);
     const matchesText = !textTerm || searchableText.includes(textTerm);
     const itemSource = mediaSourceId(item);
     const matchesSource = hasMultiSourceFilter
@@ -4157,11 +4596,25 @@ function applyFilters() {
   filteredImages = base.images.filter(matchesActiveFilters);
   filteredVideos = base.videos.filter(matchesActiveFilters);
 
+  window.MediaAssistant?.rank(lastSearchConfig, filteredImages, filteredVideos);
+  const sortBy = document.getElementById('sort-media').value;
+  const compare = {
+    confidence: (a, b) => (b.confidenceScore || b.relevanceScore || 0) - (a.confidenceScore || a.relevanceScore || 0),
+    resolution: (a, b) => (b.width * b.height || 0) - (a.width * a.height || 0),
+    title: (a, b) => String(a.title || '').localeCompare(b.title || '', 'fr', { numeric: true, sensitivity: 'base' }),
+    source: (a, b) => String(a.source || '').localeCompare(b.source || '', 'fr')
+  }[sortBy];
+  if (compare) {
+    filteredImages.sort(compare);
+    filteredVideos.sort(compare);
+  }
+
   renderMedia();
   renderWaybackExplorer();
 }
 
 filterInput.addEventListener('input', applyFilters);
+document.getElementById('sort-media').addEventListener('change', applyFilters);
 document.getElementById('source-filter').addEventListener('change', () => {
   selectedSourceFilters.clear();
   const val = document.getElementById('source-filter').value.toLowerCase().trim();
@@ -4197,8 +4650,29 @@ function restoreModalFocus(trigger) {
 function openLightbox(img, trigger = document.activeElement) {
   const imageUrl = safeHttpUrl(img.url);
   if (!imageUrl) return;
+  window.setupPhotoViewer?.(img, trigger);
   if (validModalTrigger(trigger, lightbox)) lastLightboxTrigger = trigger;
+  const feedback = document.getElementById('lightbox-status');
+  feedback.textContent = '';
+  const fallback = safeHttpUrl(img.thumbnail);
+  let thumbnailOnly = false;
+  let triedProxy = false;
+  lightboxImg.onerror = () => {
+    if (!triedProxy && new URL(imageUrl).origin !== location.origin) {
+      triedProxy = true;
+      lightboxImg.src = mediaDownloadUrl(imageUrl);
+    } else if (!thumbnailOnly && fallback && fallback !== imageUrl) {
+      thumbnailOnly = true;
+      feedback.textContent = 'Aperçu uniquement. L’image en pleine taille est indisponible.';
+      lightboxImg.src = fallback;
+    } else {
+      feedback.textContent = 'Image indisponible. Consultez la page de la source.';
+      lightboxImg.hidden = true;
+    }
+  };
+  lightboxImg.hidden = false;
   lightboxImg.onload = () => {
+    if (thumbnailOnly) return;
     const width = Number(lightboxImg.naturalWidth || 0);
     const height = Number(lightboxImg.naturalHeight || 0);
     if (!width || !height) return;
@@ -4230,11 +4704,30 @@ function openLightbox(img, trigger = document.activeElement) {
   }
   
   lightboxBtnDownload.href = imageUrl;
+  lightboxBtnDownload.removeAttribute('aria-busy');
+  lightboxBtnDownload.onclick = async event => {
+    if (new URL(imageUrl).origin === location.origin) return;
+    event.preventDefault();
+    if (lightboxBtnDownload.hasAttribute('aria-busy')) return;
+    lightboxBtnDownload.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(mediaDownloadUrl(imageUrl));
+      const blob = await response.blob();
+      if (!response.ok || !blob.size || !/^(image\/|application\/octet-stream)/i.test(blob.type)) throw new Error('Image indisponible');
+      const format = /^image\/(jpe?g|png|gif|webp|avif|bmp|tiff)$/i.exec(blob.type)?.[1] || 'bin';
+      const name = accessibleTitle.replace(/[^\p{L}\p{N} _-]/gu, '_').slice(0, 100);
+      saveAs(blob, name + '.' + format);
+    } catch {
+      window.showNotice?.('Téléchargement impossible. Consultez la source du média.');
+    } finally {
+      if (lightboxBtnDownload.href === imageUrl) lightboxBtnDownload.removeAttribute('aria-busy');
+    }
+  };
   
   // Setup copy to clipboard
   lightboxBtnCopy.onclick = (e) => {
     e.preventDefault();
-    navigator.clipboard.writeText(imageUrl).then(() => {
+    Promise.resolve().then(() => navigator.clipboard.writeText(imageUrl)).then(() => {
       const originalText = lightboxBtnCopy.innerHTML;
       lightboxBtnCopy.innerHTML = '<i data-lucide="check"></i> Copié !';
       lucide.createIcons();
@@ -4243,7 +4736,7 @@ function openLightbox(img, trigger = document.activeElement) {
         lucide.createIcons();
       }, 1500);
     }).catch(err => {
-      console.error('Failed to copy text: ', err);
+      window.prompt('Copiez le lien de l’image', imageUrl);
     });
   };
   
@@ -4255,6 +4748,7 @@ function openLightbox(img, trigger = document.activeElement) {
     lightboxBtnSource.style.display = 'none';
   }
   if (lightboxBtnReverse) {
+    lightboxBtnReverse.hidden = new URL(imageUrl).origin === location.origin;
     lightboxBtnReverse.onclick = () => prepareReverseSearch(imageUrl);
   }
   
@@ -4265,7 +4759,9 @@ function openLightbox(img, trigger = document.activeElement) {
 function closeLightbox(restoreFocus = true) {
   if (!isOpenModal(lightbox)) return false;
   lightbox.classList.add('hidden');
-  lightboxImg.src = '';
+  lightboxImg.onload = null;
+  lightboxImg.onerror = null;
+  lightboxImg.removeAttribute('src');
   lightboxImg.alt = 'Aperçu de l\'image sélectionnée';
   const trigger = lastLightboxTrigger;
   lastLightboxTrigger = null;
@@ -4299,6 +4795,7 @@ function openVideoModal(vid, trigger = document.activeElement) {
   videoTitle.textContent = vid.title || 'Sans titre';
   videoSource.textContent = vid.source;
   videoDuration.textContent = vid.duration || 'Inconnue';
+  videoBtnLink.hidden = !sourcePageUrl;
   videoBtnLink.href = sourcePageUrl || '#';
   
   videoPlayerContainer.innerHTML = '';
@@ -4320,6 +4817,13 @@ function openVideoModal(vid, trigger = document.activeElement) {
     video.controls = true;
     video.autoplay = true;
     video.playsInline = true;
+    video.onerror = () => {
+      if (!video.isConnected) return;
+      const message = document.createElement('p');
+      message.className = 'external-video-state';
+      message.textContent = 'Lecture intégrée indisponible. Ouvrez la vidéo sur la plateforme.';
+      video.replaceWith(message);
+    };
     videoPlayerContainer.appendChild(video);
   } else if (sourcePageUrl) {
     videoPlayerContainer.innerHTML = `
@@ -4417,7 +4921,7 @@ async function loadCollection() {
     const serverKeys = new Set(serverItems.map(item => item.visualSignature || item.url));
     for (const item of localItems.slice(0, 100)) {
       if (serverKeys.has(item.visualSignature || item.url)) continue;
-      const migrated = await fetch(`${API_BASE}/api/collection`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...item, id: undefined, status: 'favorite' }) });
+      const migrated = await fetch(`${API_BASE}/api/collection`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...item, id: undefined, localOnly: undefined, status: 'favorite' }) });
       if (migrated.ok) {
         const saved = await migrated.json();
         favorites = favorites.map(candidate => candidate.url === item.url ? saved : candidate);
@@ -4430,43 +4934,64 @@ async function loadCollection() {
   applyFilters();
 }
 
+const pendingFavorites = new Set();
+
 async function toggleFavorite(item, btnEl) {
-  const index = favorites.findIndex(fav => fav.url === item.url);
-  if (index === -1) {
-    try {
-      const response = await fetch(`${API_BASE}/api/collection`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...item, status: 'favorite' }) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      favorites.push(await response.json());
-    } catch (error) {
-      favorites.push({ ...item, id: `local-${Date.now()}`, status: 'favorite', localOnly: true });
-      addConsoleLog(`Favori conservé dans ce navigateur : ${error.message}`, 'warning');
-    }
-    btnEl.classList.add('active');
-    btnEl.title = "Retirer des favoris";
-    addConsoleLog(`Ajouté aux favoris : "${item.title}"`, 'success');
-  } else {
-    const favorite = favorites[index];
-    if (favorite.id) {
+  if (pendingFavorites.has(item.url)) return;
+  pendingFavorites.add(item.url);
+  btnEl.disabled = true;
+  const existing = favorites.find(fav => fav.url === item.url);
+  let notice = existing ? 'Retiré des favoris' : 'Ajouté aux favoris';
+  try {
+    if (existing) {
+      if (existing.id && !existing.localOnly) {
+        const response = await fetch(`${API_BASE}/api/collection/${encodeURIComponent(existing.id)}`, { method: 'DELETE' });
+        if (!response.ok && response.status !== 404) throw new Error(`HTTP ${response.status}`);
+      }
+      favorites = favorites.filter(fav => fav.url !== item.url);
+    } else {
+      if (item.sourceId === 'selection' && !item.perceptualHash) {
+        item.perceptualHash = await computeImageDHash(item.url);
+      }
       try {
-        const response = await fetch(`${API_BASE}/api/collection/${encodeURIComponent(favorite.id)}`, { method: 'DELETE' });
-        if (!response.ok && !favorite.localOnly) addConsoleLog('Copie serveur du favori non supprimée.', 'warning');
-      } catch (error) {
-        addConsoleLog(`Favori retiré localement; serveur indisponible : ${error.message}`, 'warning');
+        const response = await fetch(`${API_BASE}/api/collection`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...item, status: 'favorite' })
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        favorites.unshift(await response.json());
+      } catch {
+        favorites.unshift({ ...item, id: `local-${Date.now()}`, status: 'favorite', localOnly: true });
+        notice = 'Favori enregistré sur cet appareil uniquement';
       }
     }
-    favorites.splice(index, 1);
-    btnEl.classList.remove('active');
-    btnEl.title = "Ajouter aux favoris";
-    addConsoleLog(`Retiré des favoris : "${item.title}"`, 'info');
-    
+    try {
+      localStorage.setItem('mediagatherer_favorites', JSON.stringify(favorites));
+    } catch {
+      notice = 'Stockage du navigateur indisponible. Copie locale non enregistrée.';
+    }
+    if (showingFavorites) applyFilters();
+    window.syncExplorer?.();
+    window.syncLibrary?.(existing ? item.url : null);
+    window.showNotice?.(notice);
+  } catch (error) {
+    window.showNotice?.('Suppression impossible. Votre favori est conservé.');
+    addConsoleLog(`Suppression du favori impossible : ${error.message}`, 'error');
+  } finally {
+    pendingFavorites.delete(item.url);
+    btnEl.disabled = false;
   }
-  localStorage.setItem('mediagatherer_favorites', JSON.stringify(favorites));
-  if (showingFavorites) applyFilters();
-  lucide.createIcons();
 }
 
 function setShowingFavorites(showFavorites, options = {}) {
   showingFavorites = Boolean(showFavorites);
+  if (showingFavorites || options.log === false) {
+    filterInput.value = '';
+    selectedSourceFilters.clear();
+    document.getElementById('source-filter').value = 'all';
+    selectedWaybackYear = 'all';
+    selectedWaybackDomain = 'all';
+  }
   if (showingFavorites) {
     btnToggleFav.classList.add('active');
     btnToggleFav.innerHTML = '<i data-lucide="heart-off"></i> <span>Résultats</span>';
@@ -4483,17 +5008,22 @@ function setShowingFavorites(showFavorites, options = {}) {
 
 btnToggleFav.addEventListener('click', () => {
   setShowingFavorites(!showingFavorites);
+  setActiveTab(showingFavorites ? 'favorites' : 'search');
 });
 
 // ----------------------------------------------------
 // STATISTICS DASHBOARD
 // ----------------------------------------------------
 function updateStatsDashboard() {
-  const textTerm = filterInput.value.toLowerCase().trim();
+  const textTerm = normalizeSearchTerm(filterInput.value);
   const base = currentFilterBase();
+  const availableSources = new Set([...base.images, ...base.videos].map(mediaSourceId));
+  for (const option of document.getElementById('source-filter').options) {
+    option.hidden = option.value !== 'all' && !availableSources.has(option.value) && !option.selected;
+  }
   const matchesTextOnly = item => {
     if (!textTerm) return true;
-    const searchableText = `${item.title || ''} ${item.source || ''}`.toLowerCase();
+    const searchableText = normalizeSearchTerm(`${item.title || ''} ${item.source || ''} ${item.topics || ''}`);
     return searchableText.includes(textTerm);
   };
   const preSourceMedia = [
@@ -4517,12 +5047,9 @@ function updateStatsDashboard() {
   const sourceCounts = {};
 
   // Initialize checked sources with 0 so they always show up in the dashboard
-  const checkboxes = document.querySelectorAll('.sources-list input[type="checkbox"]');
-  checkboxes.forEach(cb => {
-    if (cb.checked) {
-      sourceCounts[cb.value] = 0;
-    }
-  });
+  if (!showingFavorites) {
+    for (const id of lastSearchConfig?.checkedSources || getCurrentSearchConfig().checkedSources) sourceCounts[id] = 0;
+  }
 
   preSourceMedia.forEach(item => {
     const src = mediaSourceId(item);
@@ -4556,7 +5083,8 @@ function updateStatsDashboard() {
     const activeSuffix = activeLabels.length
       ? ` · filtre : ${activeLabels.slice(0, 3).join(', ')}${activeLabels.length > 3 ? ` +${activeLabels.length - 3}` : ''}`
       : '';
-    sourceBreakdownSummary.textContent = `${Object.keys(sourceCounts).length} sources · ${totalCount} médias${activeSuffix}`;
+    const sourceCount = Object.keys(sourceCounts).length;
+    sourceBreakdownSummary.textContent = `${sourceCount} source${sourceCount > 1 ? 's' : ''} · ${totalCount} média${totalCount > 1 ? 's' : ''}${activeSuffix}`;
   }
 
   Object.entries(SOURCE_GROUPS).forEach(([groupKey, config]) => {
@@ -4674,7 +5202,8 @@ btnDownloadZip.addEventListener('click', async () => {
 
   const originalBtnText = btnDownloadZip.innerHTML;
   btnDownloadZip.disabled = true;
-  const total = filteredImages.length;
+  const zipImages = [...filteredImages];
+  const total = zipImages.length;
   const updateProgress = (done) => {
     btnDownloadZip.innerHTML = `<span class="loader-spinner" style="padding:0;display:inline-block;vertical-align:middle;margin-right:0.5rem;"><span class="spinner" style="width:1rem;height:1rem;border-width:2px;margin:0;"></span></span> ZIP ${done}/${total}...`;
   };
@@ -4685,7 +5214,7 @@ btnDownloadZip.addEventListener('click', async () => {
   const folder = zip.folder('mediagatherer_photos');
   const manifest = {
     generatedAt: new Date().toISOString(),
-    query: currentSearchQuery || '',
+    query: showingFavorites ? '' : currentSearchQuery || '',
     totalRequested: total,
     downloaded: [],
     failed: [],
@@ -4700,7 +5229,7 @@ btnDownloadZip.addEventListener('click', async () => {
     while (cursor < total) {
       const i = cursor;
       cursor += 1;
-      const img = filteredImages[i];
+      const img = zipImages[i];
       const fileUrl = img.url;
       const srcSlug = safeCssToken(mediaSourceId(img) || 'media').slice(0, 20);
       const titleSlug = (img.title ? img.title.replace(/[^a-z0-9]/gi, '_').toLowerCase() : 'photo').slice(0, 32) || 'photo';
@@ -4709,8 +5238,7 @@ btnDownloadZip.addEventListener('click', async () => {
       const fileName = `${srcSlug}_${String(i + 1).padStart(3, '0')}_${titleSlug}.${ext}`;
 
       try {
-        const proxyUrl = `${API_BASE}/api/proxy?url=${encodeURIComponent(fileUrl)}`;
-        const res = await fetch(proxyUrl);
+        const res = await fetch(mediaDownloadUrl(fileUrl));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
         folder.file(fileName, blob);
@@ -4741,10 +5269,12 @@ btnDownloadZip.addEventListener('click', async () => {
   if (manifest.downloaded.length > 0) {
     try {
       const content = await zip.generateAsync({ type: 'blob' });
-      const zipSlug = (currentSearchQuery || 'photos').replace(/[^a-z0-9]+/gi, '_').toLowerCase().slice(0, 32) || 'photos';
+      const zipSlug = (manifest.query || 'photos').replace(/[^a-z0-9]+/gi, '_').toLowerCase().slice(0, 32) || 'photos';
       saveAs(content, `mediagatherer_${zipSlug}.zip`);
+      window.showNotice?.(`Archive prête · ${manifest.downloaded.length} sur ${total} images`);
       addConsoleLog(`ZIP généré : ${manifest.downloaded.length} images + manifest.json (${manifest.failed.length} échecs).`, 'success');
     } catch (err) {
+      window.showNotice?.('La création de l’archive a échoué.');
       addConsoleLog(`Erreur de génération ZIP : ${err.message}`, 'error');
     }
   } else {
@@ -4759,9 +5289,10 @@ btnDownloadZip.addEventListener('click', async () => {
 if (btnExportJson) {
   btnExportJson.addEventListener('click', async () => {
     const format = exportFormat?.value || 'json';
-    const exportImages = filteredImages.map(item => ({ ...item, type: 'image', query: currentSearchQuery }));
-    const exportVideos = filteredVideos.map(item => ({ ...item, type: 'video', query: currentSearchQuery }));
-    const safeName = (currentSearchQuery || 'recherche').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+    const query = showingFavorites ? '' : currentSearchQuery;
+    const exportImages = filteredImages.map(item => ({ ...item, type: 'image', query }));
+    const exportVideos = filteredVideos.map(item => ({ ...item, type: 'video', query }));
+    const safeName = (showingFavorites ? 'favoris' : query || 'recherche').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
     const extension = format === 'markdown' ? 'md' : format;
     btnExportJson.disabled = true;
     try {
@@ -4775,10 +5306,11 @@ if (btnExportJson) {
       addConsoleLog(`Export ${format.toUpperCase()} filtré : ${exportImages.length} photos et ${exportVideos.length} vidéos.`, 'success');
     } catch (error) {
       if (format !== 'json') {
+        window.showNotice?.('Export indisponible. Vérifiez la connexion au serveur.');
         addConsoleLog(`Export ${format.toUpperCase()} indisponible sans le serveur : ${error.message}`, 'error');
         return;
       }
-      const payload = { query: currentSearchQuery, generatedAt: new Date().toISOString(), images: exportImages, videos: exportVideos, accounts: detectedAccounts };
+      const payload = { query, generatedAt: new Date().toISOString(), images: exportImages, videos: exportVideos, accounts: showingFavorites ? [] : detectedAccounts };
       saveAs(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `mediagatherer_${safeName}.json`);
       addConsoleLog('Export JSON local généré en mode de secours.', 'info');
     } finally {
@@ -4804,67 +5336,74 @@ if (autoRefreshInterval) {
   });
 }
 
-if (btnBatchLoad) {
-  btnBatchLoad.addEventListener('click', () => {
-    const terms = (batchInput?.value || '')
-      .split(/\r?\n|,/)
-      .map(item => item.trim())
-      .filter(Boolean);
-    batchQueue = [...batchQueue, ...terms.map(query => ({ query, status: 'en attente' }))].slice(0, 50);
-    if (batchInput) batchInput.value = '';
-    renderBatchQueue();
-  });
-}
-
-if (btnBatchRun) {
-  btnBatchRun.addEventListener('click', () => {
-    void runBatchQueue();
-  });
-}
+if (btnBatchLoad) btnBatchLoad.addEventListener('click', addBatchQueries);
+if (btnBatchRun) btnBatchRun.addEventListener('click', () => void runBatchQueue());
 if (btnBatchPause) btnBatchPause.addEventListener('click', () => void setBatchJobAction('pause'));
 if (btnBatchResume) btnBatchResume.addEventListener('click', () => void setBatchJobAction('resume'));
 if (btnBatchCancel) btnBatchCancel.addEventListener('click', () => void setBatchJobAction('cancel'));
-
-if (btnBatchClear) {
-  btnBatchClear.addEventListener('click', () => {
-    batchQueue = [];
-    renderBatchQueue();
-  });
-}
+if (btnBatchClear) btnBatchClear.addEventListener('click', () => {
+  if (batchJobActive() || workflowBatchStarting) return;
+  batchQueue = []; activeBatchJob = null;
+  workflowFeedback('batch', 'La file a été vidée.');
+  renderBatchQueue();
+});
 updateBatchControls();
 
-if (btnHistoryClear) {
-  btnHistoryClear.addEventListener('click', async () => {
-    const response = await fetch(`${API_BASE}/api/history`, { method: 'DELETE' });
-    if (!response.ok) return addConsoleLog('Impossible de vider l’historique serveur.', 'error');
+for (const id of ['history-query', 'history-period', 'history-sort']) {
+  const field = document.getElementById(id);
+  field?.addEventListener(field.type === 'search' ? 'input' : 'change', renderHistory);
+}
+document.getElementById('btn-history-reset')?.addEventListener('click', () => {
+  document.getElementById('history-query').value = '';
+  document.getElementById('history-period').value = 'all';
+  document.getElementById('history-sort').value = 'recent';
+  renderHistory();
+  document.getElementById('history-query').focus();
+});
+document.getElementById('btn-history-refresh')?.addEventListener('click', () => void refreshSearchHistory());
+if (btnHistoryClear) btnHistoryClear.addEventListener('click', async () => {
+  if (!searchHistory.length || workflowPendingHistory.size || workflowHistoryLoading || !window.confirm('Effacer tout l’historique ? Cette action est définitive.')) return;
+  workflowPendingHistory.add('all'); renderHistory();
+  try {
+    await workflowRequest('/api/history', { method: 'DELETE' });
     searchHistory = [];
-    localStorage.removeItem('mediagatherer_history');
-    localStorage.removeItem('aerogatherer_history');
-    renderHistory();
-  });
-}
+    try { localStorage.removeItem('mediagatherer_history'); localStorage.removeItem('aerogatherer_history'); } catch {}
+    workflowFeedback('history', 'L’historique a été effacé.', 'success');
+  } catch (error) { workflowFeedback('history', `Impossible d’effacer l’historique. ${error.message}`, 'error'); }
+  finally { workflowPendingHistory.delete('all'); renderHistory(); }
+});
 
+for (const id of ['monitor-query', 'monitor-status']) {
+  const field = document.getElementById(id);
+  field?.addEventListener(field.type === 'search' ? 'input' : 'change', renderMonitors);
+}
+document.getElementById('btn-monitor-refresh')?.addEventListener('click', () => void loadMonitors());
 if (btnMonitorSave) btnMonitorSave.addEventListener('click', saveMonitor);
-
-if (btnMonitorRun) {
-  btnMonitorRun.addEventListener('click', async () => {
-    for (const monitor of savedMonitors) {
-      await runSavedMonitor(monitor.id, { manual: true });
+if (btnMonitorRun) btnMonitorRun.addEventListener('click', async () => {
+  if (workflowMonitorBulk || workflowPendingMonitors.size || workflowMonitorLoading) return;
+  workflowMonitorBulk = true; renderMonitors();
+  let completed = 0;
+  const ids = savedMonitors.filter(item => !item.localOnly).map(item => item.id);
+  try {
+    for (const id of ids) {
+      if (await runSavedMonitor(id, { manual: true })) completed += 1;
     }
-  });
-}
-
-if (btnMonitorClear) {
-  btnMonitorClear.addEventListener('click', async () => {
-    const response = await fetch(`${API_BASE}/api/monitors`, { method: 'DELETE' });
-    if (!response.ok) return addConsoleLog('Impossible de vider les veilles serveur.', 'error');
+    workflowFeedback('monitor', `${completed} veille${completed > 1 ? 's vérifiées' : ' vérifiée'} sur ${ids.length}.${completed < ids.length ? ' Certaines vérifications ont échoué.' : ''}`, completed === ids.length ? 'success' : 'warning');
+  } finally { workflowMonitorBulk = false; renderMonitors(); }
+});
+if (btnMonitorClear) btnMonitorClear.addEventListener('click', async () => {
+  if (!savedMonitors.length || workflowPendingMonitors.size || workflowMonitorBulk || workflowMonitorLoading || !window.confirm('Supprimer toutes les veilles ? Cette action est définitive.')) return;
+  workflowMonitorBulk = true; renderMonitors();
+  try {
+    await workflowRequest('/api/monitors', { method: 'DELETE' });
     savedMonitors = [];
-    localStorage.removeItem('mediagatherer_monitors');
-    localStorage.removeItem('aerogatherer_monitors');
-    renderMonitors();
-  });
-}
+    try { localStorage.removeItem('mediagatherer_monitors'); localStorage.removeItem('aerogatherer_monitors'); } catch {}
+    workflowFeedback('monitor', 'Toutes les veilles ont été supprimées.', 'success');
+  } catch (error) { workflowFeedback('monitor', `Impossible de supprimer les veilles. ${error.message}`, 'error'); }
+  finally { workflowMonitorBulk = false; renderMonitors(); }
+});
 
+void restoreBatchQueue();
 renderBatchQueue();
 refreshSearchHistory();
 void loadMonitors().then(startMonitorScheduler);
@@ -4914,12 +5453,49 @@ function createSourceDrawer(groupKey, config, chips) {
 }
 
 function updateSourceDrawerCounts() {
+  const term = normalizeSearchTerm(sourceCatalogSearch.value);
+  const scope = document.getElementById('source-scope').value;
+  const visibleSources = [];
+  const selectedOnly = document.querySelector('[data-preset="selected"]').getAttribute('aria-pressed') === 'true';
+  let total = 0;
+  let shown = 0;
   document.querySelectorAll('.source-drawer').forEach(drawer => {
-    const countEl = drawer.querySelector('[data-drawer-count]');
-    const visibleInputs = [...drawer.querySelectorAll('.source-chip:not(.hidden) input[type="checkbox"]')];
-    const checked = visibleInputs.filter(input => input.checked).length;
-    if (countEl) countEl.textContent = `${checked}/${visibleInputs.length}`;
+    let count = 0;
+    let visible = 0;
+    drawer.querySelectorAll('.source-chip').forEach(chip => {
+      const input = chip.querySelector('input');
+      const source = sourceCatalogById.get(input.value);
+      const matchesScope = scope === 'all' || source.supports.includes(scope)
+        || (scope === 'new' && source.newCatalog)
+        || (scope === 'collections' && source.channel === 'collection')
+        || (scope === 'direct' && source.channel !== 'collection')
+        || (scope === 'free' && !source.authRequired)
+        || (scope === 'missing' && source.authRequired && !source.configured)
+        || (scope === 'error' && chip.querySelector('.source-status-dot.error'));
+      const hidden = !matchesScope || (safeSearchToggle.checked && source.nsfw)
+        || (selectedOnly && !input.checked) || !normalizeSearchTerm([input.value, source.label, source.provider, source.collectionId].join(' ')).includes(term);
+      chip.classList.toggle('hidden', hidden);
+      if (input.checked) total++;
+      if (hidden) return;
+      visible++;
+      visibleSources.push(source);
+      if (input.checked) count++;
+    });
+    shown += visible;
+    drawer.hidden = !visible;
+    if (visible && (term || selectedOnly || scope !== 'all')) drawer.open = true;
+    drawer.querySelector('[data-drawer-count]').textContent = count + '/' + visible;
   });
+  window.updateTestChoices?.(visibleSources);
+  window.sourceChecks?.show(visibleSources);
+  document.getElementById('active-source-count').textContent = total;
+  document.getElementById('selection-total').textContent = total + (total > 1 ? ' sources sélectionnées' : ' source sélectionnée');
+  document.getElementById('catalog-empty').hidden = !sourceCatalog.length || shown > 0;
+  document.getElementById('safety-label').textContent = safeSearchToggle.checked ? 'SafeSearch actif' : 'SafeSearch désactivé';
+  const filters = [...document.querySelectorAll('#filters-panel select')].filter(s => s.value !== (s.querySelector('[selected]') || s.options[0]).value);
+  const badge = document.getElementById('active-filter-count');
+  badge.hidden = !filters.length;
+  badge.textContent = filters.length;
 }
 
 function sourceIconFor(source) {
@@ -4936,12 +5512,17 @@ function createSourceChip(source) {
   const chip = document.createElement('label');
   chip.className = `source-chip${source.nsfw ? ' adult-source hidden' : ''}`;
   chip.htmlFor = `src-${source.id}`;
+  if (source.channel === 'collection') chip.classList.add('fund-chip');
+  chip.classList.toggle('needs-config', source.authRequired && !source.configured);
+  chip.title = [source.channel === 'collection' ? source.provider + ' · ' + source.collectionId : source.label, source.supports.map(kind => ({ image: 'photos', video: 'vidéos', page: 'pages' })[kind]).join(', '),
+    source.authRequired ? 'Configuration requise dans Connexions API' : 'Sans clé obligatoire'].join(' · ');
   chip.innerHTML = `
     <input type="checkbox" id="src-${escapeHtml(source.id)}" value="${escapeHtml(source.id)}"${source.defaultSelected ? ' checked' : ''}>
     <span class="chip-custom">
       <span class="source-status-dot idle" id="dot-${escapeHtml(source.id)}"></span>
       <i data-lucide="${sourceIconFor(source)}" class="chip-icon"></i>
-      ${escapeHtml(source.label)}${source.nsfw ? ' (18+)' : ''}
+      <span>${escapeHtml(source.label)}${source.nsfw ? ' (18+)' : ''}</span>
+      ${source.authRequired ? '<i data-lucide="key-round" class="config-key" aria-label="À configurer"></i>' : ''}
     </span>
   `;
   return chip;
@@ -4951,7 +5532,7 @@ function populateSourceFilter() {
   const select = document.getElementById('source-filter');
   if (!select) return;
   const selected = select.value || 'all';
-  select.innerHTML = '<option value="all">Toutes sources</option>' + sourceCatalog
+  select.innerHTML = '<option value="all">Toutes les sources</option><option value="selection">Sélection locale</option>' + sourceCatalog
     .map(source => `<option value="${escapeHtml(source.id)}">${escapeHtml(source.label)}</option>`)
     .join('');
   select.value = sourceCatalogById.has(selected) ? selected : 'all';
@@ -4967,16 +5548,10 @@ async function initializeSourceDrawers() {
     const payload = await response.json();
     sourceCatalog = Array.isArray(payload.sources) ? payload.sources : [];
   } catch (error) {
-    const socialFallback = new Set(['reddit', 'telegram', 'instagram', 'facebook', 'tiktok', 'x', 'pinterest']);
-    sourceCatalog = [...sourcesList.querySelectorAll('.source-chip input[type="checkbox"]')].map(input => ({
-      id: input.value,
-      label: input.closest('.source-chip')?.textContent?.replace(/\s+/g, ' ').trim() || input.value,
-      category: input.closest('.source-chip')?.classList.contains('adult-source') ? 'nsfw' : (socialFallback.has(input.value) ? 'social' : 'normal'),
-      nsfw: input.closest('.source-chip')?.classList.contains('adult-source'),
-      supports: ['image', 'video', 'page'],
-      defaultSelected: input.checked
-    }));
+    sourcesList.innerHTML = '<p>Catalogue indisponible. Vérifiez la connexion au serveur.</p><button class="btn btn-secondary">Réessayer</button>';
+    sourcesList.querySelector('button').onclick = () => initializeSourceDrawers().then(setNsfwVisibility);
     addConsoleLog(`[SOURCES] Catalogue serveur indisponible : ${error.message}`, 'warning');
+    return;
   }
 
   sourceCatalogById = new Map(sourceCatalog.map(source => [source.id, source]));
@@ -5006,34 +5581,15 @@ async function initializeSourceDrawers() {
     updateSourceDrawerCounts();
   });
 
+  window.restoreRememberedSources?.();
   sourcesList.addEventListener('change', updateSourceDrawerCounts);
   sourcesList.dataset.grouped = 'true';
   populateSourceFilter();
   updateSourceDrawerCounts();
   lucide.createIcons();
 
-  if (sourceCatalogSearch) {
-    sourceCatalogSearch.addEventListener('input', () => {
-      const q = sourceCatalogSearch.value.trim().toLowerCase();
-      sourcesList.querySelectorAll('.source-chip').forEach(chip => {
-        const input = chip.querySelector('input[type="checkbox"]');
-        const isAdultHidden = chip.classList.contains('adult-source') && (safeSearchToggle ? safeSearchToggle.checked : true);
-        if (isAdultHidden) {
-          chip.classList.add('hidden');
-          return;
-        }
-        const haystack = `${input?.value || ''} ${chip.textContent || ''}`.toLowerCase();
-        chip.classList.toggle('hidden', Boolean(q && !haystack.includes(q)));
-      });
-      if (q) {
-        sourcesList.querySelectorAll('.source-drawer').forEach(drawer => {
-          const hasMatch = Boolean(drawer.querySelector('.source-chip:not(.hidden)'));
-          if (hasMatch) drawer.open = true;
-        });
-      }
-    });
-  }
-
+  sourceCatalogSearch.addEventListener('input', updateSourceDrawerCounts);
+  document.querySelectorAll('[data-total]').forEach(label => { label.textContent = sourceCatalog.length; });
   void refreshSourceHealthBadges();
 }
 
@@ -5043,10 +5599,13 @@ async function refreshSourceHealthBadges() {
     if (!res.ok) return;
     const payload = await res.json();
     const health = payload?.health || {};
+    window.sourceChecks?.update(health);
     Object.entries(health).forEach(([id, info]) => {
       const dot = document.getElementById(`dot-${id}`);
       if (!dot || !info) return;
-      if (info.state && info.state !== 'untested') {
+      if (info.state && info.state !== 'untested' && dot.classList.contains('idle')) {
+        const color = ['healthy', 'operational'].includes(info.state) ? 'success' : ['empty', 'degraded', 'skipped', 'configuration_required'].includes(info.state) ? 'warning' : 'error';
+        updateSourceStatusDot(id, color);
         const latency = info.avgMs != null ? ` (${info.avgMs} ms)` : '';
         dot.title = `Santé : ${info.state}${latency}${info.lastError ? ` · ${info.lastError}` : ''}`;
       }

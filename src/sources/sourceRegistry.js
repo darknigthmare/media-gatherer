@@ -115,6 +115,9 @@ const SOURCE_META = SOURCE_IDS.reduce((map, id) => {
     adapter: definition.adapter || (SOURCE_CRAWL_ADAPTERS[id] ? 'source-crawl' : 'generic-public'),
     publicOnly: true,
     subtype: definition.subtype || (SOURCE_CRAWL_ADAPTERS[id]?.forum ? 'forum' : (nsfw ? 'platform' : 'general')),
+    channel: definition.channel || 'direct',
+    provider: definition.provider || SOURCE_LABELS[id] || id,
+    collectionId: definition.collectionId || null,
     purpose: definition.purpose || 'media',
     auth: definition.auth || 'none',
     defaultSelected: definition.defaultSelected === true || DEFAULT_SELECTED_SOURCES.has(id)
