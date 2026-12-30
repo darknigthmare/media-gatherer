@@ -4,21 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-function findBrowserBinary() {
-  const candidates = [
-    process.env.CHROME_BIN,
-    process.env.BROWSER_BIN,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser'
-  ].filter(Boolean);
-  return candidates.find(bin => fs.existsSync(bin)) || '';
-}
+const findBrowserBinary = require('./browser-binary');
 
 async function waitForHttp(url, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
@@ -86,11 +72,6 @@ class CdpClient {
 
 async function main() {
   const browserBin = findBrowserBinary();
-  if (!browserBin) {
-    console.log('SKIP: No Chrome/Chromium/Edge binary found for browser E2E.');
-    process.exit(0);
-  }
-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-browser-e2e-'));
   const chromeProfile = path.join(tmpDir, 'chrome-profile');
   fs.mkdirSync(chromeProfile, { recursive: true });

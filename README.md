@@ -65,11 +65,12 @@ Ouvrir ensuite [http://localhost:3000](http://localhost:3000).
 ```powershell
 npm run qa
 npm run test:e2e:browser
-npm run test:duplicates
 npm audit
 npm run audit:source-contracts
 npm run audit:sources -- --base http://127.0.0.1:3000
 ```
+
+Les tests Node et la compilation Windows fonctionnent sans navigateur. La commande `npm run test:e2e:browser` exécute les parcours de l’application et les tests de doublons avec Chrome, Chromium ou Edge. Si nécessaire, indiquez le chemin du navigateur dans `CHROME_BIN`. Pour ne tester que les transformations d’images, utilisez `npm run test:duplicates`.
 
 L’audit utilise par défaut les sources accessibles avec SafeSearch. Les tests réservés aux adultes nécessitent une confirmation explicite de majorité.
 

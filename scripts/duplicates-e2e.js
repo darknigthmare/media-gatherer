@@ -7,8 +7,7 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const root = path.resolve(__dirname, '../public');
 const assets = ['dolomites', ...Array.from({ length: 6 }, (_, i) => `one-${i}`), ...Array.from({ length: 6 }, (_, i) => `two-${i}`)];
-const chrome = [process.env.CHROME_BIN, process.env.BROWSER_BIN, '/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].filter(Boolean).find(file => fs.existsSync(file));
-if (!chrome) throw new Error('Chromium requis : définissez CHROME_BIN pour exécuter ce test.');
+const chrome = require('./browser-binary')();
 
 class Client {
   constructor(url) { this.ws = new WebSocket(url); this.serial = 0; this.pending = new Map(); }
