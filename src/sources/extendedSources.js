@@ -1,3 +1,12 @@
+const catalogs = [require('./cultureCatalog'), require('./mediaCatalog'), require('./referenceCatalog'), require('./collectionCatalog')];
+const CATALOG_APIS = new Map();
+for (const catalog of catalogs) {
+  for (const source of catalog.sources) {
+    if (CATALOG_APIS.has(source.id)) throw new Error('Duplicate catalog source: ' + source.id);
+    CATALOG_APIS.set(source.id, { channel: 'direct', provider: source.label, ...source, run: catalog.runSource });
+  }
+}
+
 const EXTENDED_SOURCE_DEFINITIONS = [
   { id: 'wikidata', label: 'Wikidata identite', category: 'identity', supports: ['image', 'page'], adapter: 'wikidata-api', subtype: 'metadata', purpose: 'identity', defaultSelected: true },
   { id: 'tmdb', label: 'TMDB Person', category: 'identity', supports: ['image', 'page'], adapter: 'tmdb-api', subtype: 'metadata', purpose: 'identity', auth: 'api-key' },
@@ -69,7 +78,11 @@ const EXTENDED_SOURCE_DEFINITIONS = [
   { id: 'kitsu', label: 'Kitsu Anime & Media', category: 'normal', supports: ['image', 'video', 'page'], adapter: 'kitsu-api', subtype: 'community', purpose: 'media' },
   { id: 'anilist', label: 'AniList Public', category: 'identity', supports: ['image', 'page'], adapter: 'anilist-graphql', subtype: 'metadata', purpose: 'identity' },
   { id: 'gbif', label: 'GBIF Biodiversity Media', category: 'normal', supports: ['image', 'page'], adapter: 'gbif-api', subtype: 'archive', purpose: 'media' },
-  { id: 'spaceflightnews', label: 'Spaceflight News Media', category: 'normal', supports: ['image', 'page'], adapter: 'spaceflightnews-api', subtype: 'news', purpose: 'media' }
+  { id: 'spaceflightnews', label: 'Spaceflight News Media', category: 'normal', supports: ['image', 'page'], adapter: 'spaceflightnews-api', subtype: 'news', purpose: 'media' },
+  ...Array.from(CATALOG_APIS.values(), ({ id, label, subtype, supports, channel, provider, collectionId }) => ({
+    id, label, category: 'normal', supports: supports || ['image', 'page'], adapter: id + '-api', subtype, purpose: 'media',
+    channel, provider, collectionId
+  }))
 ];
 
 const EXTENDED_SOURCE_ADAPTERS = {
@@ -114,6 +127,7 @@ const EXTENDED_SOURCE_ADAPTERS = {
 };
 
 module.exports = {
+  CATALOG_APIS,
   EXTENDED_SOURCE_DEFINITIONS,
   EXTENDED_SOURCE_ADAPTERS
 };

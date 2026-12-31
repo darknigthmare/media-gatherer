@@ -1,0 +1,67 @@
+.duplicates-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px;
+  padding: 14px 16px; margin: 0 0 18px; border: 1px solid var(--border-color, #e4e5e9);
+  border-radius: 12px; color: var(--text-main, #20232b); background: var(--bg-surface, white);
+}
+.duplicates-toolbar[hidden], [data-duplicate-hidden] { display: none !important; }
+.duplicates-summary { display: flex; align-items: flex-start; gap: 10px; min-width: 180px; flex: 1 1 200px; }
+.duplicates-summary > svg { width: 18px; height: 18px; margin-top: 2px; color: var(--accent-blue, #ed531f); }
+.duplicates-summary strong { display: block; font-size: 12px; font-weight: 650; }
+.duplicates-summary p { margin: 4px 0 0; color: var(--text-muted, #666b75); font-size: 11px; line-height: 1.6; }
+.duplicates-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.duplicates-actions label { display: flex; align-items: center; gap: 7px; color: var(--text-muted, #666b75); font-size: 11px; cursor: pointer; margin-right: 5px; }
+.duplicates-actions input { accent-color: var(--accent-blue, #ed531f); width: 14px; height: 14px; }
+.duplicates-actions button, .duplicates-dialog button, .duplicates-variant-actions a {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 33px;
+  padding: 7px 10px; border: 1px solid var(--border-color, #e4e5e9); border-radius: 7px;
+  color: var(--text-main, #20232b); background: var(--bg-surface, white); font: inherit; font-size: 11px;
+  cursor: pointer; text-decoration: none; line-height: 1.5;
+}
+.duplicates-actions button:hover, .duplicates-dialog button:hover, .duplicates-variant-actions a:hover { border-color: var(--accent-blue, #ed531f); color: var(--accent-blue, #ed531f); }
+.duplicates-actions button:disabled, .duplicates-dialog button:disabled { opacity: .48; cursor: default; }
+.duplicates-toolbar button:focus-visible, .duplicates-toolbar input:focus-visible, .duplicates-dialog :is(button,a):focus-visible, .duplicates-variants:focus-visible { outline: 2px solid var(--accent-blue, #ed531f); outline-offset: 3px; }
+.duplicates-variants {
+  display: inline-flex !important; align-items: center; gap: 5px; position: relative; z-index: 3;
+  margin-top: 8px; padding: 5px 8px; border: 1px solid color-mix(in srgb, var(--accent-blue, #ed531f) 25%, transparent);
+  border-radius: 6px; background: color-mix(in srgb, var(--accent-blue, #ed531f) 7%, var(--bg-surface, white));
+  color: var(--accent-blue, #ed531f); font: inherit; font-size: 10px; font-weight: 600; cursor: pointer;
+}
+.duplicates-variants svg { width: 13px !important; height: 13px !important; }
+.duplicates-variants > span { display: inline; color: inherit; font-size: inherit; }
+.duplicates-dialog {
+  width: min(940px, calc(100vw - 40px)); max-width: none; max-height: min(860px, calc(100dvh - 48px));
+  margin: auto; padding: 0; border: 1px solid var(--border-color, #e4e5e9); border-radius: 18px;
+  background: var(--bg-surface, white); color: var(--text-main, #20232b); box-shadow: 0 24px 90px #10131840;
+}
+.duplicates-dialog::backdrop { background: #10131870; backdrop-filter: blur(3px); }
+.duplicates-dialog > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 25px 26px 20px; border-bottom: 1px solid var(--border-color, #e4e5e9); }
+.duplicates-eyebrow { font-size: 9px; font-weight: 650; letter-spacing: 1.5px; color: var(--accent-blue, #ed531f); }
+.duplicates-dialog h2 { margin: 8px 0 8px; font-size: 22px; line-height: 1.35; letter-spacing: -.5px; }
+.duplicates-dialog header p { margin: 0; max-width: 610px; color: var(--text-muted, #666b75); font-size: 12px; line-height: 1.8; }
+.duplicates-dialog header > button { padding: 7px; flex-shrink: 0; }
+.duplicates-dialog svg { flex-shrink: 0; width: 15px; height: 15px; }
+.duplicates-variant-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; padding: 24px 26px; }
+.duplicates-variant { min-width: 0; border: 1px solid var(--border-color, #e4e5e9); border-radius: 11px; overflow: hidden; }
+.duplicates-variant.selected { border-color: var(--accent-blue, #ed531f); box-shadow: 0 0 0 1px var(--accent-blue, #ed531f); }
+.duplicates-variant > img, .duplicates-preview-unavailable { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: color-mix(in srgb, var(--text-muted, #666b75) 5%, var(--bg-surface, white)); }
+.duplicates-preview-unavailable { display: grid; place-items: center; color: var(--text-muted, #666b75); font-size: 12px; }
+.duplicates-variant > div { padding: 14px; }
+.duplicates-variant strong { display: block; font-size: 12px; }
+.duplicates-variant span { display: block; margin-top: 5px; color: var(--text-muted, #666b75); font-size: 10px; }
+.duplicates-variant p { margin: 10px 0 12px; color: var(--text-muted, #666b75); font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
+.duplicates-variant-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.duplicates-variant-actions > button { flex: 1; }
+.duplicates-dialog > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 26px; border-top: 1px solid var(--border-color, #e4e5e9); background: var(--bg-surface, white); }
+.duplicates-dialog > footer > div { display: flex; gap: 8px; }
+.duplicates-dialog [data-ungroup] { color: var(--accent-blue, #ed531f); }
+@media (max-width: 600px) {
+  .duplicates-toolbar { padding: 12px; gap: 12px; }
+  .duplicates-actions { width: 100%; justify-content: space-between; }
+  .duplicates-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); border-radius: 13px; }
+  .duplicates-dialog > header { padding: 18px; gap: 10px; }
+  .duplicates-dialog h2 { font-size: 19px; }
+  .duplicates-variant-grid { grid-template-columns: minmax(0, 1fr); padding: 18px; gap: 14px; }
+  .duplicates-dialog > footer { padding: 14px 18px; }
+  .duplicates-dialog > footer > button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .duplicates-toolbar *, .duplicates-dialog * { animation: none !important; transition: none !important; } }

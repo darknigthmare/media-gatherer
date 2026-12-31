@@ -68,13 +68,18 @@ test('isole les donnees Vercel de deux sessions navigateur', async t => {
 
   const baseUrl = `http://127.0.0.1:${port}`;
   await waitForHealth(baseUrl, child);
-  const firstSessionResponse = await fetch(`${baseUrl}/api/health`);
+  const firstSessionResponse = await fetch(`${baseUrl}/`);
+  assert.equal(firstSessionResponse.status, 200);
+  assert.match(firstSessionResponse.headers.get('cache-control'), /private, no-store/);
   const secondSessionResponse = await fetch(`${baseUrl}/api/health`);
   const firstCookie = sessionCookie(firstSessionResponse);
   const secondCookie = sessionCookie(secondSessionResponse);
   assert.match(firstCookie, /^mg_session=[a-f0-9]{32}$/);
   assert.match(secondCookie, /^mg_session=[a-f0-9]{32}$/);
   assert.notEqual(firstCookie, secondCookie);
+  const initialRequests = await Promise.all(['health', 'collection', 'sources'].map(endpoint =>
+    fetch(`${baseUrl}/api/${endpoint}`, { headers: { cookie: firstCookie } })));
+  assert.ok(initialRequests.every(response => sessionCookie(response) === firstCookie));
 
   const createHistory = (cookie, query) => fetch(`${baseUrl}/api/history`, {
     method: 'POST',

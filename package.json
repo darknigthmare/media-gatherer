@@ -6,9 +6,9 @@
   "bin": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check public/js/app.js && node --check src/utils/htmlQuery.js && node --check src/services/perceptual.service.js && node --check src/services/personGraph.service.js && node --check src/services/personReportHtml.service.js && node --check src/services/personQueryPlanner.service.js && node --check src/services/personSearch.service.js && node --check src/services/mediaQuality.service.js && node --check src/services/monitor.service.js && node --check src/routes/monitor.routes.js && node --check src/storage/remoteStore.js && node --check src/storage/storePolicy.js && node --check src/storage/storeScope.js && node --check src/sources/sourceRegistry.js && node --check src/sources/sourceCanaries.js && node --check src/sources/discoveryAdapters.js && node --check src/sources/publicCatalogAdapters.js && node --check src/sources/coomerAdapter.js && node --check src/sources/telegramPublicAdapter.js && node --check scripts/audit-sources.js && node --check scripts/audit-source-contracts.js && node --check scripts/compare-source-audits.js && node --check scripts/browser-e2e.js",
+    "check": "node --check server.js && node --check public/js/app.js && node --check public/js/explorer.js && node --check src/utils/htmlQuery.js && node --check src/services/perceptual.service.js && node --check src/services/personGraph.service.js && node --check src/services/personReportHtml.service.js && node --check src/services/personQueryPlanner.service.js && node --check src/services/personSearch.service.js && node --check src/services/mediaQuality.service.js && node --check src/services/monitor.service.js && node --check src/routes/monitor.routes.js && node --check src/storage/remoteStore.js && node --check src/storage/storePolicy.js && node --check src/storage/storeScope.js && node --check src/sources/sourceRegistry.js && node --check src/sources/sourceCanaries.js && node --check src/sources/discoveryAdapters.js && node --check src/sources/publicCatalogAdapters.js && node --check src/sources/cultureCatalog.js && node --check src/sources/mediaCatalog.js && node --check src/sources/referenceCatalog.js && node --check src/sources/coomerAdapter.js && node --check src/sources/telegramPublicAdapter.js && node --check scripts/audit-sources.js && node --check scripts/audit-source-contracts.js && node --check scripts/compare-source-audits.js && node --check scripts/browser-binary.js && node --check scripts/browser-e2e.js && node --check public/sw.js && node --check src/services/mediaRange.js && node --check src/sources/collectionCatalog.js && node --check scripts/library-e2e.js && node --check scripts/duplicates-e2e.js && node --check public/js/appearance.js && node --check public/js/duplicates.js && node --check public/js/intent.js && node --check public/js/library.js && node --check public/js/reliability.js && node --check public/js/search-assistant.js && node --check public/js/semantic-worker.js",
     "test": "node --test --test-concurrency=1",
-    "test:e2e:browser": "node scripts/browser-e2e.js",
+    "test:e2e:browser": "node scripts/browser-e2e.js && npm run test:duplicates",
     "qa": "npm run check && npm test",
     "build": "npm run qa",
     "prebuild:exe": "npm run qa && node -e \"require('fs').mkdirSync('dist',{recursive:true})\"",
@@ -18,14 +18,16 @@
     "persons:status": "node -e \"fetch('http://127.0.0.1:3000/api/persons/stats').then(r=>r.json()).then(console.log).catch(e=>{console.error(e.message); process.exit(1)})\"",
     "audit:sources": "node scripts/audit-sources.js",
     "audit:source-contracts": "node scripts/audit-source-contracts.js",
-    "compare:source-audits": "node scripts/compare-source-audits.js"
+    "compare:source-audits": "node scripts/compare-source-audits.js",
+    "test:duplicates": "node scripts/duplicates-e2e.js"
   },
   "pkg": {
     "assets": [
       "public/**/*",
       "docs/**/*",
       ".env.example",
-      "README.md"
+      "README.md",
+      "node_modules/@ternlight/mini/pkg-web/**/*"
     ],
     "targets": [
       "node24-win-x64"
@@ -42,6 +44,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@ternlight/mini": "0.1.1",
     "axios": "^1.7.9",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

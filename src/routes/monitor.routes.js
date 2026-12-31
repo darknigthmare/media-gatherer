@@ -12,18 +12,38 @@ function createMonitorRouter(dependencies = {}) {
   const router = express.Router();
   const running = new Set();
   const sourceMeta = dependencies.sourceMeta || {};
+  const runKey = id => `${dependencies.storeScope?.().id || 'global'}:${id}`;
+  const fingerprint = monitor => JSON.stringify([monitor.query, monitor.config, monitor.lastMediaKeys, monitor.baselineInitialized]);
 
   function sanitizeSources(config = {}) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return {};
+    if (config.checkedSources != null && !Array.isArray(config.checkedSources)) {
+      throw Object.assign(new Error('La liste des sources est invalide'), { status: 400 });
+    }
     return {
       ...config,
-      checkedSources: (config.checkedSources || []).filter(sourceId => sourceMeta[sourceId])
+      ...(Array.isArray(config.checkedSources) ? { checkedSources: config.checkedSources.filter(sourceId => Object.hasOwn(sourceMeta, sourceId)) } : {})
     };
+  }
+
+  function commitRun(original, apply) {
+    let updated;
+    dependencies.mutateStore(store => {
+      const latest = store.monitors.find(item => item.id === original.id);
+      if (!latest) throw Object.assign(new Error('Veille supprimée pendant la vérification'), { status: 404 });
+      if (fingerprint(latest) !== fingerprint(original)) {
+        throw Object.assign(new Error('La recherche a changé. Relancez la vérification avec ses nouveaux paramètres.'), { status: 409 });
+      }
+      updated = apply(latest);
+      store.monitors = store.monitors.map(item => item.id === original.id ? updated : item);
+    });
+    return updated;
   }
 
   router.get('/', (req, res) => {
     const items = dependencies.readStore().monitors || [];
     res.json({
-      items: String(req.query.due || '') === 'true' ? items.filter(item => isMonitorDue(item)) : items,
+      items: String(req.query.due || '') === 'true' ? items.filter(item => isMonitorDue(item) && !running.has(runKey(item.id))) : items,
       intervals: MONITOR_INTERVALS,
       scheduler: 'local_while_application_open'
     });
@@ -59,6 +79,7 @@ function createMonitorRouter(dependencies = {}) {
       intervalMinutes: req.body?.intervalMinutes,
       newOnly: req.body?.newOnly
     }, current, { id: current.id });
+    if (!monitor) return res.status(400).json({ error: 'Veille invalide' });
     dependencies.mutateStore(store => {
       store.monitors = (store.monitors || []).map(item => item.id === current.id ? monitor : item);
     });
@@ -68,10 +89,12 @@ function createMonitorRouter(dependencies = {}) {
   router.post('/:id/run', async (req, res) => {
     const current = dependencies.readStore().monitors.find(item => item.id === req.params.id);
     if (!current) return res.status(404).json({ error: 'Veille introuvable' });
-    if (running.has(current.id)) return res.status(409).json({ error: 'Cette veille est deja en cours' });
+    const key = runKey(current.id);
+    if (running.has(key)) return res.status(409).json({ error: 'Cette veille est deja en cours' });
     const config = current.config || {};
     const selectedSources = (config.checkedSources?.length ? config.checkedSources : ['duckduckgo'])
-      .filter(sourceId => sourceMeta[sourceId]);
+      .filter(sourceId => Object.hasOwn(sourceMeta, sourceId));
+    if (!selectedSources.length) return res.status(400).json({ error: 'Aucune source disponible pour cette veille' });
     const safe = config.safeSearch !== false;
     const adultGuard = dependencies.adultSearchGuard({
       safe,
@@ -80,34 +103,42 @@ function createMonitorRouter(dependencies = {}) {
       adultConfirmed: config.adultConfirmed === true
     });
     if (!adultGuard.allowed) return res.status(403).json({ error: adultGuard.reason, code: 'adult_confirmation_required' });
-    running.add(current.id);
+    running.add(key);
     try {
       const payload = await dependencies.scrape(current.query, selectedSources.join(','), {
         safe,
         adultConfirmed: adultGuard.adultConfirmed,
         matchMode: config.matchMode || 'smart',
+        mediaKind: config.mediaKind,
+        size: ['Small', 'Medium', 'Large', 'Wallpaper'].includes(config.sizeVal) ? config.sizeVal : '',
+        type: ['photo', 'gif'].includes(config.typeVal) ? config.typeVal : '',
         riskMode: 'cautious'
       });
+      const statuses = Object.values(payload.status || {});
+      if (statuses.length && statuses.every(status => status.success !== true && (status.success === false || status.error || status.skipped))) {
+        throw new Error('Aucune source n’a pu être vérifiée. Le point de départ précédent est conservé.');
+      }
       const images = config.mediaKind === 'videos' ? [] : (payload.images || []);
       const videos = config.mediaKind === 'photos' ? [] : (payload.videos || []);
-      const result = applyMonitorResults(current, images, videos);
-      dependencies.mutateStore(store => {
-        store.monitors = (store.monitors || []).map(item => item.id === current.id ? result.monitor : item);
+      let result;
+      const monitor = commitRun(current, latest => {
+        result = applyMonitorResults(latest, images, videos);
+        return result.monitor;
       });
       return res.json({
         ok: true,
-        monitor: result.monitor,
-        newItems: result.monitor.newOnly ? result.newItems : [...images, ...videos].slice(0, 50),
+        monitor,
+        newItems: monitor.newOnly ? result.newItems : [...images, ...videos].slice(0, 50),
         status: payload.status || {}
       });
     } catch (error) {
-      const monitor = applyMonitorError(current, error);
-      dependencies.mutateStore(store => {
-        store.monitors = (store.monitors || []).map(item => item.id === current.id ? monitor : item);
-      });
+      if (error.status === 404 || error.status === 409) return res.status(error.status).json({ error: error.message });
+      let monitor;
+      try { monitor = commitRun(current, latest => applyMonitorError(latest, error)); }
+      catch (conflict) { return res.status(conflict.status || 500).json({ error: conflict.message }); }
       return res.status(502).json({ error: error.message, monitor });
     } finally {
-      running.delete(current.id);
+      running.delete(key);
     }
   });
 
